@@ -66,6 +66,17 @@ import {
     saveLyricGlow,
     saveShowTranslation
 } from './lyric-blur';
+import {
+    cameraTransformForLine,
+    isInChorusRange,
+    loadStageCameraEnabled,
+    loadStageChorusEnabled,
+    loadStageCurtainEnabled,
+    saveStageCameraEnabled,
+    saveStageChorusEnabled,
+    saveStageCurtainEnabled,
+    stageLineTransform
+} from './lyric-stage';
 import { isTtmlText, parseTtml } from './ttml';
 import { linesToLrc } from './batch-writeback';
 import { clearLyricFont, getLyricFontName, importLyricFont, LYRIC_FONT_CSS, restoreLyricFont } from './lyric-font';
@@ -123,6 +134,9 @@ let lyricGeneration = 0;
 // buildPlayerPage 在建页时挂上刻度定位函数。
 let chorusMarkerEnabled = loadChorusMarkerEnabled();
 let currentChorusStartSec: number | null = null;
+// 歌词舞台智能转场要判「在不在副歌区间内」，需要全量区间而非只有
+// 第一段起点；与刻度同源（fetchLyrics 的 chorusRanges），不另发请求。
+let currentChorusRanges: ChorusRange[] = [];
 let lastChorusFraction: number | null = null;
 let updateChorusMarkerPage: ((state: PlaybackState) => void) | null = null;
 
@@ -134,6 +148,7 @@ function setCurrentChorus(result: { chorusRanges?: ChorusRange[] }): void {
     const first = result.chorusRanges?.[0];
     currentChorusStartSec =
         first && Number.isFinite(first.startSec) && first.startSec > 0 ? first.startSec : null;
+    currentChorusRanges = result.chorusRanges ? [...result.chorusRanges] : [];
     lastChorusFraction = null;
     updateChorusMarkerPage?.(getCurrentState());
 }
@@ -442,7 +457,12 @@ function buildPlayerPage(): HTMLElement {
         interludeDots.push(dot);
         lyricInterlude.appendChild(dot);
     }
-    lyricCard.append(lyricCardBg, lyricCardScrim, lyricDropsCanvas, foldButton, lyricBarWrap, lyricCollapse, lyricInterlude);
+    // 智能转场白块（歌词舞台）：进出副歌时整卡短时白闪一记再落回，
+    // 层位与水滴同为 2（DOM 在水滴之后、压在水滴之上）、折叠钮 3
+    // 之下；平时全透明不接指针，显隐只由 is-flashing 动画驱动。
+    const stageFlash = document.createElement('div');
+    stageFlash.className = 'lyric-stage-flash';
+    lyricCard.append(lyricCardBg, lyricCardScrim, lyricDropsCanvas, foldButton, lyricBarWrap, lyricCollapse, lyricInterlude, stageFlash);
     // 折叠偏好只在创建时读一次，之后由 applyFoldState 维护；
     // 这里直接写 dataset，不经过函数，免得撞上后面 const 的初始化顺序。
     const FOLD_KEY = 'zx.player.lyricsFolded';
@@ -1546,6 +1566,16 @@ function buildPlayerPage(): HTMLElement {
     // 切换即时生效、不重渲染。初始类在本行就挂好。
     let lyricBounceEnabled = loadLyricBounce();
     lyricBox.classList.toggle('lyrics-bounce-off', !lyricBounceEnabled);
+    // 歌词舞台三开关（借鉴 SuperDeep 机制全新写，纯计算在
+    // lyric-stage.ts）：智能转场/空间幕布/逐行镜头，全部默认关；
+    // 关时不挂舞台类、不写舞台变换。stageInChorus 是「智能转场开
+    // 且当前秒在真副歌区间内」的现行状态，只在翻转时记日志与闪白块。
+    let stageChorusEnabled = loadStageChorusEnabled();
+    let stageCurtainEnabled = loadStageCurtainEnabled();
+    let stageCameraEnabled = loadStageCameraEnabled();
+    let stageInChorus = false;
+    lyricBox.classList.toggle('stage-curtain', stageCurtainEnabled);
+    lyricBox.classList.toggle('stage-camera', stageCameraEnabled);
     let lastLyricNote: string | null = null;
     const presetRow = document.createElement('div');
     presetRow.className = 'player-preset-row';
@@ -1700,6 +1730,54 @@ function buildPlayerPage(): HTMLElement {
     });
     bounceLabel.append(bounceBox, document.createTextNode('歌词跳动'));
     visualPad.appendChild(bounceLabel);
+
+    // 歌词舞台三开关（借鉴 SuperDeep 机制全新写）：全部默认关，
+    // 与歌词设置同面板同 .player-toggle 样式；切换即存即生效，
+    // 不重渲染（舞台变换由 applyLyricBlur/updateCamera 现算现赋）。
+    const stageChorusLabel = document.createElement('label');
+    stageChorusLabel.className = 'player-toggle';
+    const stageChorusBox = document.createElement('input');
+    stageChorusBox.type = 'checkbox';
+    stageChorusBox.checked = stageChorusEnabled;
+    stageChorusBox.addEventListener('change', () => {
+        stageChorusEnabled = stageChorusBox.checked;
+        saveStageChorusEnabled(stageChorusEnabled);
+        refreshStage(getCurrentState().currentTime);
+    });
+    stageChorusLabel.append(stageChorusBox, document.createTextNode('智能转场（副歌立体）'));
+    visualPad.appendChild(stageChorusLabel);
+
+    const stageCurtainLabel = document.createElement('label');
+    stageCurtainLabel.className = 'player-toggle';
+    const stageCurtainBox = document.createElement('input');
+    stageCurtainBox.type = 'checkbox';
+    stageCurtainBox.checked = stageCurtainEnabled;
+    stageCurtainBox.addEventListener('change', () => {
+        stageCurtainEnabled = stageCurtainBox.checked;
+        saveStageCurtainEnabled(stageCurtainEnabled);
+        lyricBox.classList.toggle('stage-curtain', stageCurtainEnabled);
+        applyLyricBlur();
+        // 横竖排切换后滚动轴变了，按当前行一步复位居中。
+        if (currentLineIndex >= 0) {
+            highlightLine(currentLineIndex, 'auto');
+        }
+    });
+    stageCurtainLabel.append(stageCurtainBox, document.createTextNode('空间幕布（竖排歌词）'));
+    visualPad.appendChild(stageCurtainLabel);
+
+    const stageCameraLabel = document.createElement('label');
+    stageCameraLabel.className = 'player-toggle';
+    const stageCameraBox = document.createElement('input');
+    stageCameraBox.type = 'checkbox';
+    stageCameraBox.checked = stageCameraEnabled;
+    stageCameraBox.addEventListener('change', () => {
+        stageCameraEnabled = stageCameraBox.checked;
+        saveStageCameraEnabled(stageCameraEnabled);
+        lyricBox.classList.toggle('stage-camera', stageCameraEnabled);
+        updateCamera();
+    });
+    stageCameraLabel.append(stageCameraBox, document.createTextNode('逐行镜头'));
+    visualPad.appendChild(stageCameraLabel);
 
     // 过滤制作信息（0.1.132）：默认开。切开关只按原始行重算展示行
     // 并重渲染，不重新联网；重渲染后按当前进度复位当前行，与译文
@@ -2215,6 +2293,47 @@ function buildPlayerPage(): HTMLElement {
         });
         currentGlowWord = null;
     };
+    // 逐字扫掠填充：当前词 span 按词内进度写 --sweep（0→1）喂 CSS
+    // 渐变裁字；同一时刻只扫一个词，切词/切行时旧词立即摘掉。
+    let currentSweepWord: HTMLElement | null = null;
+    const clearLyricSweep = (): void => {
+        lyricBox.querySelectorAll('.player-lyric-word.is-sweeping').forEach((word) => {
+            word.classList.remove('is-sweeping');
+            (word as HTMLElement).style.removeProperty('--sweep');
+        });
+        currentSweepWord = null;
+    };
+    // 逐行镜头：变换挂歌词盒（舞台镜头），只在切行/副歌状态翻转/
+    // 开关变化时重算，暂停与 seek 不抖（seek 落到哪行就是哪行的
+    // 确定性镜头，CSS 600ms 过渡平滑过去）。关开关/无当前行/纯
+    // 文本词时清掉变换，恢复现状。
+    const updateCamera = (): void => {
+        const plain = lyricBox.classList.contains('is-plain');
+        if (!stageCameraEnabled || plain || currentLineIndex < 0 || lyricLines.length === 0) {
+            lyricBox.style.transform = '';
+            return;
+        }
+        lyricBox.style.transform = cameraTransformForLine(currentLineIndex, stageInChorus);
+    };
+    // 智能转场状态机：按当前秒与真副歌区间算「在不在副歌」，只在
+    // 翻转时记一条 [Stage] 日志、闪一次白块并刷新舞台变换；无区间
+    // 的曲恒为平面。折叠/关页时只更新状态不闪（闪了也看不见）。
+    const refreshStage = (positionSec: number): void => {
+        const nowInChorus = stageChorusEnabled && isInChorusRange(currentChorusRanges, positionSec);
+        if (nowInChorus === stageInChorus) {
+            return;
+        }
+        stageInChorus = nowInChorus;
+        console.log(`[Stage] 副歌舞台${stageInChorus ? '进入' : '退出'}`);
+        lyricBox.classList.toggle('stage-chorus', stageInChorus);
+        if (stageChorusEnabled && overlay !== null && !overlay.hidden && !lyricsFolded) {
+            stageFlash.classList.remove('is-flashing');
+            void stageFlash.offsetWidth;
+            stageFlash.classList.add('is-flashing');
+        }
+        applyLyricBlur();
+        updateCamera();
+    };
     const applyLyricBlur = (): void => {
         const children = lyricBox.querySelectorAll<HTMLElement>('.player-lyric-line');
         const plain = lyricBox.classList.contains('is-plain');
@@ -2233,6 +2352,10 @@ function buildPlayerPage(): HTMLElement {
         }
         // 透明度梯度的焦点与模糊同一行（前奏无当前行时同样以首行为焦点）。
         const focusIndex = currentLineIndex >= 0 ? currentLineIndex : 0;
+        // 歌词舞台行变换（幕布/副歌立体）：与模糊同一趟按行距赋值，
+        // 纯文本词没有焦点行，不做舞台变换（幕布只剩竖排版式本身）。
+        const stageLines = !plain && lyricLines.length > 0 && (stageCurtainEnabled || stageInChorus);
+        lyricBox.classList.toggle('stage-lines', stageLines);
         children.forEach((child, childIndex) => {
             const radius = active ? (radii[childIndex] ?? 0) : 0;
             // dataset 记上次赋的整数半径，相同就不碰 style。
@@ -2241,10 +2364,25 @@ function buildPlayerPage(): HTMLElement {
                 child.style.filter = radius > 0 ? `blur(${radius}px)` : '';
             }
             // 透明度同理走 dataset 防重复写；非激活态恒 1（清掉内联值）。
-            const opacity = active ? lyricOpacityForOffset(childIndex - focusIndex) : 1;
+            // 幕布开时透明度梯度是幕布景深的一部分，不随模糊开关与
+            // 手动浏览暂停（行距梯度与幕布倾斜同进退）。
+            const opacity =
+                stageCurtainEnabled && !plain
+                    ? lyricOpacityForOffset(childIndex - focusIndex)
+                    : active
+                      ? lyricOpacityForOffset(childIndex - focusIndex)
+                      : 1;
             if (child.dataset.lyricOpacity !== String(opacity)) {
                 child.dataset.lyricOpacity = String(opacity);
                 child.style.opacity = opacity === 1 ? '' : String(opacity);
+            }
+            // 舞台变换同样走 dataset 防重复写；舞台关时恒空串清掉。
+            const transform = stageLines
+                ? stageLineTransform(childIndex - focusIndex, stageInChorus, stageCurtainEnabled)
+                : '';
+            if (child.dataset.stageTransform !== transform) {
+                child.dataset.stageTransform = transform;
+                child.style.transform = transform;
             }
         });
     };
@@ -2432,8 +2570,11 @@ function buildPlayerPage(): HTMLElement {
         const timed = lyricLines.some((line) => Number.isFinite(line.timeMs));
         lyricBox.classList.toggle('is-plain', lyricLines.length > 0 && !timed);
         lyricBox.scrollTop = 0;
+        // 幕布竖排的滚动轴在横向：0 即首列（最右），与横排清零同义。
+        lyricBox.scrollLeft = 0;
         currentLineIndex = -1;
         currentSungWord = -1;
+        clearLyricSweep();
         // 折叠条默认露首行；纯文本没有当前行，条就一直是首行。
         lyricBar.textContent = lyricLines[0]?.text ?? '';
         if (lyricLines.length === 0) {
@@ -2446,6 +2587,10 @@ function buildPlayerPage(): HTMLElement {
         }
         // 新词渲染完按当前行（此时多半还是 -1，走前奏分布）刷一遍模糊。
         applyLyricBlur();
+        // 舞台状态按新曲的副歌区间与当前秒对齐（切歌清区间后恒平面，
+        // 歌词回来带区间且正播到副歌时才进立体）；镜头随当前行复位。
+        refreshStage(getCurrentState().currentTime);
+        updateCamera();
     };
     renderLyricsPage = renderLyrics;
 
@@ -2461,8 +2606,12 @@ function buildPlayerPage(): HTMLElement {
         currentSungWord = -1;
         // 辉光同理：上一行没唱完的词不许把光带到下一行。
         clearLyricGlow();
+        // 扫掠同理：上一行的词不许把半截填充带到下一行。
+        clearLyricSweep();
         // 当前行变了，模糊分布跟着换（半径没变的行不会重复写 style）。
         applyLyricBlur();
+        // 镜头跟着切到新行的确定性机位（关镜头时此调用只清变换）。
+        updateCamera();
         if (index < 0) {
             return;
         }
@@ -2478,10 +2627,23 @@ function buildPlayerPage(): HTMLElement {
         // 手动居中：scrollIntoView 会连带滚外层播放页，只滚歌词盒本身。
         // 打时间戳让歌词盒的 scroll 监听认出这是程序滚动，不触发模糊暂停。
         lastAutoScrollAt = Date.now();
-        lyricBox.scrollTo({
-            top: active.offsetTop - lyricBox.clientHeight / 2 + active.offsetHeight / 2,
-            behavior
-        });
+        if (stageCurtainEnabled) {
+            // 竖排幕布的滚动轴在横向，且 Chromium 的 vertical-rl 用
+            // 负 scrollLeft（0 在最右、向左滚为负）：按布局坐标换算
+            // 把当前列推到盒中央，钳在可滚范围内。
+            const centerX = active.offsetLeft + active.offsetWidth / 2;
+            const maxScroll = Math.max(0, lyricBox.scrollWidth - lyricBox.clientWidth);
+            const left = Math.max(
+                -maxScroll,
+                Math.min(0, centerX + lyricBox.clientWidth / 2 - lyricBox.scrollWidth)
+            );
+            lyricBox.scrollTo({ left, behavior });
+        } else {
+            lyricBox.scrollTo({
+                top: active.offsetTop - lyricBox.clientHeight / 2 + active.offsetHeight / 2,
+                behavior
+            });
+        }
     };
     highlightLinePage = highlightLine;
 
@@ -2578,6 +2740,8 @@ function buildPlayerPage(): HTMLElement {
         }
         // 间奏呼吸点跟同一拍走：内部按页可见/折叠/下一行时间自判显隐。
         updateInterlude(state.currentTime * 1000);
+        // 智能转场跟同一拍走：只在进出副歌区间翻转时才动 DOM。
+        refreshStage(state.currentTime);
         // 逐字高亮：只动当前行的词 span，唱到的词边界变了才改 DOM。
         if (overlay !== null && !overlay.hidden && currentLineIndex >= 0) {
             const positionMs = state.currentTime * 1000;
@@ -2596,6 +2760,46 @@ function buildPlayerPage(): HTMLElement {
                     words.forEach((wordEl, wordIndex) => {
                         wordEl.classList.toggle('is-sung', wordIndex <= sung);
                     });
+                }
+                // 逐字扫掠填充：正在唱的词（最后一个已开始的词）按词内
+                // 进度写 --sweep 喂 CSS 渐变裁字，已唱部分主题色、未唱
+                // 部分行色，与 is-sung 的整词变色同口径只是细到词内。
+                // 真逐字与近似逐字共用 dataset 起止，和声词照扫（透明度
+                // 由 .is-bg 压淡）。词唱完（进度到 1 或落进词间空隙）即
+                // 摘类回整词主题色；只写一个词的 CSS 变量，不重排整行。
+                let sweepTarget: HTMLElement | null = null;
+                let sweepProgress = 0;
+                if (sung >= 0) {
+                    const el = words[sung] as HTMLElement | undefined;
+                    if (el) {
+                        const start = Number(el.dataset.start);
+                        const duration = Number(el.dataset.duration ?? 0);
+                        if (
+                            Number.isFinite(start) &&
+                            duration > 0 &&
+                            positionMs >= start &&
+                            positionMs < start + duration
+                        ) {
+                            sweepTarget = el;
+                            sweepProgress = Math.min(
+                                1,
+                                Math.max(0, (positionMs - start) / duration)
+                            );
+                        }
+                    }
+                }
+                if (sweepTarget !== currentSweepWord) {
+                    if (currentSweepWord) {
+                        currentSweepWord.classList.remove('is-sweeping');
+                        currentSweepWord.style.removeProperty('--sweep');
+                    }
+                    currentSweepWord = sweepTarget;
+                    if (currentSweepWord) {
+                        currentSweepWord.classList.add('is-sweeping');
+                    }
+                }
+                if (currentSweepWord) {
+                    currentSweepWord.style.setProperty('--sweep', sweepProgress.toFixed(3));
                 }
                 // 辉光（0.1.131，借鉴 AM++ 的 CJK 长尾辉光口径）：正在唱
                 // 的那个 CJK 词按自身时间进度发光——进度 = (当前位置 −

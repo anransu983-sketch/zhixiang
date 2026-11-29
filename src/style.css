@@ -1833,6 +1833,34 @@ body {
     display: none;
 }
 
+/* 智能转场白块（歌词舞台，借鉴 SuperDeep 的白块转场机制全新写）：
+   进出副歌时整卡白闪一记（约 400ms 升降），层位与水滴同为 2、
+   DOM 在水滴之后压在其上，折叠钮 3 之下；平时全透明不接指针。 */
+.lyric-stage-flash {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.lyric-stage-flash.is-flashing {
+    animation: lyric-stage-flash calc(0.4s * var(--zx-anim-dur-factor, 1)) ease-out;
+}
+
+@keyframes lyric-stage-flash {
+    0% {
+        opacity: 0;
+    }
+    25% {
+        opacity: 0.5;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
 .lyric-collapse,
 .lyric-bar-wrap {
     position: relative;
@@ -1933,6 +1961,74 @@ body {
 
 .player-lyrics.is-plain .player-lyric-line {
     color: rgba(255, 255, 255, 0.88);
+}
+
+/* 歌词舞台（借鉴 SuperDeep 机制全新写，三个开关默认关）：透视挂在
+   歌词盒上，行变换（rotate/translateZ/scale）由 TS 按行距赋值，
+   这里只给舞台态补 transform 过渡与幕布版式；关时类不在、规则
+   全不命中，与旧观感零差异。 */
+.player-lyrics.stage-chorus,
+.player-lyrics.stage-curtain {
+    perspective: 1000px;
+}
+
+.player-lyrics.stage-lines .player-lyric-line {
+    transition: filter calc(0.3s * var(--zx-anim-dur-factor, 1)) linear, opacity calc(0.3s * var(--zx-anim-dur-factor, 1)) linear, transform calc(0.45s * var(--zx-anim-dur-factor, 1)) ease;
+}
+
+/* 逐行镜头：变换挂歌词盒本身，行间 600ms 平滑换机位；盒子是滚动
+   容器，变换不影响滚动坐标，溢出由 .lyric-clip 裁掉。 */
+.player-lyrics.stage-camera {
+    transform-origin: center;
+    transition: transform calc(0.6s * var(--zx-anim-dur-factor, 1)) ease;
+}
+
+/* 副歌立体时当前行再压一层景深影（放大与倾斜在 TS 的行变换里）。 */
+.player-lyrics.stage-chorus .player-lyric-line.is-active {
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 22px rgba(249, 168, 212, 0.25);
+}
+
+/* 空间幕布：竖排（vertical-rl，自右向左成列），滚动轴转横向；
+   上下 spacer 换成左右 spacer 让首末列也能滚到盒中央。行高钳在
+   卡高内，长行在行内折成多列，长英文词 anywhere 断行，不撑宽页面
+   （盒子 overflow-x 自滚、外层 .lyric-clip 再裁一层）。 */
+.player-lyrics.stage-curtain {
+    writing-mode: vertical-rl;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 14px;
+    padding-inline: calc(50% - 26px);
+}
+
+.player-lyrics.stage-curtain.is-plain {
+    padding-inline: 14px;
+}
+
+.player-lyrics.stage-curtain .player-lyric-line {
+    margin: 0 10px;
+    max-height: calc(var(--lyric-h) - 28px);
+    overflow-wrap: anywhere;
+}
+
+.player-lyrics.stage-curtain .player-lyric-translation {
+    margin-top: 0;
+    margin-right: 6px;
+}
+
+/* 减动效：舞台不做镜头移动与白闪，行变换只留静态景深（无过渡）。 */
+@media (prefers-reduced-motion: reduce) {
+    .player-lyrics.stage-camera {
+        transition: none;
+        transform: none !important;
+    }
+
+    .player-lyrics.stage-lines .player-lyric-line {
+        transition-property: filter, opacity;
+    }
+
+    .lyric-stage-flash.is-flashing {
+        animation: none;
+    }
 }
 
 /* 折叠：两行 grid 0fr/1fr 互换，与开发者磁吸卡同款套路；
@@ -2084,6 +2180,20 @@ body {
 .player-lyric-word.is-sung {
     color: var(--theme-accent, #f9a8d4);
     animation: lyric-word-bounce calc(0.45s * var(--zx-anim-dur-factor, 1)) cubic-bezier(0.28, 0.84, 0.42, 1);
+}
+
+/* 逐字扫掠填充：正在唱的词按 --sweep（TS 按词内进度写，0→1）做
+   渐变裁字——扫过部分主题色、未扫部分行色白，与 is-sung 整词变色
+   同口径细到词内；唱完摘类回整词主题色。幕布竖排时扫掠改自上而下。 */
+.player-lyric-word.is-sweeping {
+    background-image: linear-gradient(90deg, var(--theme-accent, #f9a8d4) calc(var(--sweep, 0) * 100%), #fff calc(var(--sweep, 0) * 100%));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+.player-lyrics.stage-curtain .player-lyric-word.is-sweeping {
+    background-image: linear-gradient(180deg, var(--theme-accent, #f9a8d4) calc(var(--sweep, 0) * 100%), #fff calc(var(--sweep, 0) * 100%));
 }
 
 /* 歌词辉光（0.1.131，借鉴 AM++ 的 CJK 长尾辉光）：正在唱的 CJK 词按

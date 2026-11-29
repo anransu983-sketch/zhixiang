@@ -5,15 +5,16 @@
 //   （只画静止滴，下滑滴不动，不空转 rAF）、2 动态滑落（静止滴＋
 //   下滑拖尾＋大光斑；大光斑在单层玻璃时不画，见 drawRain）。封面
 //   模糊底不受档位影响。
-// - particles（粒子舞台，默认关）：粒子随频谱能量律动。
-// - pulse（节奏脉动，默认关）：封面随频谱能量缩放发光。
+// - particles（粒子舞台，默认关）：粒子随频谱高频段律动。
+// - pulse（节奏脉动，默认关）：封面低频段缩放、中频段发光。
 // - stars（氛围星空，默认关）：星空闪烁漂移。
 // - sword（剑来，默认关）：切歌时剑光斜划全屏＋诗句逐字浮现后淡出，
 //   只在播放页打开且正在播放时触发，静态帧不画。
 //
 // 频谱降级（诚实降级，不伪造频谱）：
-// - 有 AnalyserNode 时，粒子速度/大小与脉动缩放都取真实频谱能量
-//   （getByteFrequencyData 的均值归一化到 0~1）。
+// - 有 AnalyserNode 时取真实频谱三段（低/中/高，见 spectrumBands）：
+//   低频驱动脉动缩放、中频驱动脉动发光、高频驱动粒子速度，粒子
+//   大小取全段均值；粒子关着时高频改补脉动辉光半径，不浪费。
 // - 无 AnalyserNode 时（getAnalyser() 返回 null），粒子只做氛围慢动，
 //   脉动只做跟随播放/暂停的缓慢呼吸（播放时呼吸、暂停时回到原尺寸），
 //   绝不拿随机数假装频谱。播放页在降级时另有一句文字说明。
@@ -309,6 +310,16 @@ interface Star {
     speed: number;
 }
 
+// 频谱三段（借鉴 SuperDeep 的三段频段脉冲机制全新写）：low/mid/high
+// 各段均值归一化到 0~1 并做轻平滑，overall 是旧口径的全段均值
+// （粒子大小仍用它，保持旧观感基线）。
+interface SpectrumBands {
+    low: number;
+    mid: number;
+    high: number;
+    overall: number;
+}
+
 export interface VisualStageOptions {
     getAnalyser: () => AnalyserNode | null;
     isPlaying: () => boolean;
@@ -354,6 +365,8 @@ export class VisualStage {
     private coverColor: string | null = null;
     private coverColorSrc = '';
     private freqData: Uint8Array<ArrayBuffer> | null = null;
+    // 三段频段的平滑值：逐帧向实测值靠 40%，压住缩放/发光的逐帧抖动。
+    private bandSmooth = { low: 0, mid: 0, high: 0 };
     private onVisibilityChange = (): void => {
         if (!document.hidden) {
             this.poke();
@@ -635,8 +648,11 @@ export class VisualStage {
         }
     }
 
-    // 返回 0~1 的频谱能量；无 AnalyserNode 时返回 null，调用方走降级分支。
-    private spectrumEnergy(): number | null {
+    // 返回频谱三段（各 0~1）；无 AnalyserNode 时返回 null，调用方
+    // 走降级分支。分段按 bin 比例切（低段取最前约 1%、中段到约
+    // 12%、其余为高段），不依赖具体 fftSize；三段做轻平滑，overall
+    // 保持旧口径全段均值不平滑（粒子大小的旧基线不动）。
+    private spectrumBands(): SpectrumBands | null {
         const analyser = this.options.getAnalyser();
         if (!analyser) {
             return null;
@@ -645,11 +661,37 @@ export class VisualStage {
             this.freqData = new Uint8Array(analyser.frequencyBinCount);
         }
         analyser.getByteFrequencyData(this.freqData);
-        let sum = 0;
-        for (let i = 0; i < this.freqData.length; i++) {
-            sum += this.freqData[i] ?? 0;
+        const n = this.freqData.length;
+        if (n === 0) {
+            return { low: 0, mid: 0, high: 0, overall: 0 };
         }
-        return this.freqData.length > 0 ? sum / this.freqData.length / 255 : 0;
+        const lowEnd = Math.max(2, Math.floor(n * 0.01));
+        const midEnd = Math.max(lowEnd + 1, Math.floor(n * 0.12));
+        let lowSum = 0;
+        let midSum = 0;
+        let highSum = 0;
+        for (let i = 0; i < n; i++) {
+            const value = this.freqData[i] ?? 0;
+            if (i < lowEnd) {
+                lowSum += value;
+            } else if (i < midEnd) {
+                midSum += value;
+            } else {
+                highSum += value;
+            }
+        }
+        const rawLow = lowSum / lowEnd / 255;
+        const rawMid = midSum / (midEnd - lowEnd) / 255;
+        const rawHigh = highSum / (n - midEnd) / 255;
+        this.bandSmooth.low += (rawLow - this.bandSmooth.low) * 0.4;
+        this.bandSmooth.mid += (rawMid - this.bandSmooth.mid) * 0.4;
+        this.bandSmooth.high += (rawHigh - this.bandSmooth.high) * 0.4;
+        return {
+            low: this.bandSmooth.low,
+            mid: this.bandSmooth.mid,
+            high: this.bandSmooth.high,
+            overall: (lowSum + midSum + highSum) / n / 255
+        };
     }
 
     private drawFrame(time: number, animated: boolean): void {
@@ -662,7 +704,7 @@ export class VisualStage {
         const cssWidth = Math.max(1, this.canvas.clientWidth);
         const cssHeight = Math.max(1, this.canvas.clientHeight);
         const toggles = this.options.getToggles();
-        const energy = this.spectrumEnergy();
+        const bands = this.spectrumBands();
 
         ctx.clearRect(0, 0, width, height);
 
@@ -702,7 +744,7 @@ export class VisualStage {
             this.drawStars(ctx, width, height, time, animated);
         }
         if (toggles.particles && !glass) {
-            this.drawParticles(ctx, width, height, energy, animated);
+            this.drawParticles(ctx, width, height, bands, animated);
         }
         if (toggles.rainMode === 2) {
             this.drawRain(ctx, width, height, animated, glass);
@@ -716,15 +758,17 @@ export class VisualStage {
         }
 
         // 脉动作用在封面元素上，不在画布里画。辉光颜色跟封面主色走，
-        // 采不到时回落旧的主题粉。
+        // 采不到时回落旧的主题粉。三段分工：低频缩放、中频发光；
+        // 粒子关着时高频补一档辉光半径（粒子开着时高频已归粒子速度）。
         if (toggles.pulse) {
             const glow = this.coverColor ?? '#e8a0bf';
-            if (energy !== null) {
-                const scale = 1 + energy * 0.06;
+            if (bands !== null) {
+                const scale = 1 + bands.low * 0.06;
+                const highGlow = toggles.particles && !glass ? 0 : bands.high * 8;
                 this.coverElement.style.transform = `scale(${scale.toFixed(3)})`;
                 this.coverElement.style.boxShadow = `0 0 ${Math.round(
-                    12 + energy * 36
-                )}px ${hexToRgba(glow, 0.35 + energy * 0.45)}`;
+                    12 + bands.mid * 36 + highGlow
+                )}px ${hexToRgba(glow, 0.35 + bands.mid * 0.45)}`;
             } else if (animated) {
                 // 降级呼吸：跟随播放状态的缓慢呼吸，不伪造频谱。
                 const scale = 1 + 0.02 * Math.sin(time / 900);
@@ -1132,15 +1176,16 @@ export class VisualStage {
         ctx: CanvasRenderingContext2D,
         width: number,
         height: number,
-        energy: number | null,
+        bands: SpectrumBands | null,
         animated: boolean
     ): void {
         const cssWidth = this.canvas.clientWidth || width;
         const cssHeight = this.canvas.clientHeight || height;
         const scaleX = width / cssWidth;
         const scaleY = height / cssHeight;
-        // 有频谱时速度与大小随能量放大；无频谱时只做氛围慢动。
-        const boost = energy !== null ? 0.6 + energy * 1.8 : 0.6;
+        // 有频谱时速度随高频段、大小随全段均值放大；无频谱时只做氛围慢动。
+        const boost = bands !== null ? 0.6 + bands.high * 1.8 : 0.6;
+        const energy = bands !== null ? bands.overall : null;
         ctx.save();
         ctx.fillStyle = 'rgba(232, 160, 191, 0.85)';
         for (const particle of this.particles) {
