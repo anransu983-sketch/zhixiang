@@ -19,7 +19,9 @@ export interface LogEntry {
     text: string;
 }
 
-const MAX_ENTRIES = 500;
+// 上限 10 万条（0.1.161，用户要求）：内存全量保留；localStorage 配额
+// 装不下全量时持久化只存最近一段（见 persist），内存与导出仍是全量。
+const MAX_ENTRIES = 100000;
 const STORAGE_KEY = 'zx_dev_log_v1';
 
 // 自动上传（用户自己的 VPS，手动按钮的同一地址与口令）：防抖 3 秒，
@@ -42,7 +44,11 @@ function scheduleAutoUpload(): void {
 
 async function sendLogsSilently(): Promise<void> {
     try {
-        const text = getLogText();
+        // 自动上传只带最近 2000 条：上限 10 万后全量上传太重，诊断够用。
+        const text = entries
+            .slice(-2000)
+            .map((e) => `[${e.time}] ${e.level.toUpperCase()} ${e.text}`)
+            .join('\n');
         if (!text || !LOG_UPLOAD_TOKEN) {
             return;
         }
@@ -63,17 +69,34 @@ const entries: LogEntry[] = [];
 const listeners = new Set<() => void>();
 let installed = false;
 
-// 本机持久化：每条新日志都写回 localStorage，App 重启后先读回，
-// 再接新日志；写不下（配额满）时砍半重试一次，再失败就只留内存。
+// 本机持久化：防抖写回 localStorage，App 重启后先读回再接新日志。
+// 10 万条全量多半超配额：写不下时只存最近一段（内存全量不动），
+// 重启后至少最近日志还在，导出走内存全量。
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+
+function schedulePersist(): void {
+    if (persistTimer !== undefined) {
+        return;
+    }
+    persistTimer = setTimeout(() => {
+        persistTimer = undefined;
+        persist();
+    }, 1500);
+}
+
 function persist(): void {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+        return;
     } catch {
+        // 配额满：降级存最近一段，不动内存里的全量。
+    }
+    for (const keep of [20000, 5000, 1000]) {
         try {
-            entries.splice(0, Math.floor(entries.length / 2));
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(-keep)));
+            return;
         } catch {
-            // 存不下也不中断：本运行内内存日志仍可用。
+            // 继续降级。
         }
     }
 }
@@ -131,10 +154,10 @@ function push(level: LogLevel, args: unknown[]): void {
     const tag = /^\[([^\]]+)\]/.exec(text);
     const module = tag && tag[1] ? tag[1] : 'app';
     entries.push({ time, level, module, text });
-    while (entries.length > MAX_ENTRIES) {
-        entries.shift();
+    if (entries.length > MAX_ENTRIES + 1000) {
+        entries.splice(0, entries.length - MAX_ENTRIES);
     }
-    persist();
+    schedulePersist();
     for (const listener of listeners) {
         listener();
     }

@@ -36,7 +36,7 @@ import { nearestTraditionalColor } from './traditional-colors';
 import { SOURCES } from './sources/index';
 import { BILI_CHART_ZONES, fetchBilibiliChart, fetchBilibiliChapters, fetchBilibiliPlaylistVideos, fetchBilibiliTopCommentSegments, fetchBilibiliVideoDurationSec, fetchBilibiliViewInfo, mergeBiliSegmentSources, parseBiliDescSegments } from './sources/bilibili';
 import type { BiliChartZone } from './sources/bilibili';
-import { checkAllFilesAccess, getLocalCoverDataUrl, getLocalCoverFromNetease, getLocalNotice, getLocalSidecarCoverDataUrl, localSource, requestAllFilesAccess, rescanLocalLibrary } from './sources/local';
+import { checkAllFilesAccess, getLocalCoverDataUrl, getLocalCoverFromNetease, getLocalNotice, getLocalSidecarCoverDataUrl, localSource, requestAllFilesAccess, rescanLocalLibrary, saveFileToDownloads } from './sources/local';
 import { addMyImportIds, loadMyImportIds, removeMyImportId } from './my-imports';
 import { biliQrImageUrl, checkBiliQr, clearBiliSession, fetchBiliDailyTracks, fetchBiliFavFolders, fetchBiliFavTracks, fetchBiliQrKey, loadBiliSession, validateBiliSession, type BiliFavFolder } from './sources/bilibili-session';
 import { addTrackToPlaylist, createPlaylist, deletePlaylist, loadPlaylists, removeTrackFromPlaylist, renamePlaylist, savePlaylistOrder, trackKey } from './playlists';
@@ -807,6 +807,42 @@ function renderDeveloperSection(): HTMLElement {
         clearLogs();
     });
     consoleRow.appendChild(clearButton);
+
+    const exportLogButton = document.createElement('button');
+    exportLogButton.className = 'login-btn';
+    exportLogButton.textContent = '导出日志';
+    exportLogButton.addEventListener('click', async () => {
+        const lines = filtered().map((e) => `[${e.time}] ${e.level.toUpperCase()} ${e.text}`);
+        if (lines.length === 0) {
+            exportLogButton.textContent = '暂无日志';
+            window.setTimeout(() => {
+                exportLogButton.textContent = '导出日志';
+            }, 2000);
+            return;
+        }
+        const now = new Date();
+        const stamp =
+            `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}` +
+            `-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+        const filename = `zhixiang-log-${stamp}.txt`;
+        try {
+            const bytes = new TextEncoder().encode(lines.join('\n'));
+            let binary = '';
+            const CHUNK = 0x8000;
+            for (let i = 0; i < bytes.length; i += CHUNK) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+            }
+            const result = await saveFileToDownloads(filename, btoa(binary));
+            exportLogButton.textContent = `已导出 ${lines.length} 条`;
+            console.log(`[Dev] 日志导出：${result.filename || filename} ${lines.length} 条`);
+        } catch {
+            exportLogButton.textContent = '导出失败';
+        }
+        window.setTimeout(() => {
+            exportLogButton.textContent = '导出日志';
+        }, 2500);
+    });
+    consoleRow.appendChild(exportLogButton);
     inner.appendChild(consoleRow);
 
     const testRow = document.createElement('div');
@@ -977,7 +1013,15 @@ function renderDeveloperSection(): HTMLElement {
             box.appendChild(empty);
             return;
         }
-        for (const entry of shown) {
+        // 上限 10 万后 DOM 只渲染最近 1000 条，全量走导出/复制。
+        const renderRows = shown.slice(-1000);
+        if (shown.length > renderRows.length) {
+            const note = document.createElement('p');
+            note.className = 'dev-empty';
+            note.textContent = `共 ${shown.length} 条，仅显示最近 1000 条，点导出日志拿全量`;
+            box.appendChild(note);
+        }
+        for (const entry of renderRows) {
             const line = document.createElement('div');
             line.className = 'dev-line';
             const time = document.createElement('span');
