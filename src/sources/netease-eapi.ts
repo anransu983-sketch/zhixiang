@@ -383,9 +383,6 @@ export function getEapiDeviceId(): string {
 }
 
 /** 取码前设备是否已暖（NMTID 在不在）：只认有无，不返回值。 */
-export function hasEapiNmtid(): boolean {
-    return loadDeviceState().nmtid !== '';
-}
 
 /** 当前一次请求的完整 Cookie 串（回显测试用；每次调用 requestId/buildver 都会变，属正常）。 */
 export function buildEapiCookieHeader(): string {

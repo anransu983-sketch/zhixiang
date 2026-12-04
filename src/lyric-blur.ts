@@ -20,15 +20,6 @@ const FUTURE_RADII = [0, 1, 3, 4, 6];
 export const MAX_BLUR_RADIUS = 6;
 const RENDER_BLUR_MAX = 32;
 
-// 强度三档：偏移量直接加到查表半径上。（旧三档口径保留兼容：
-// 无级强度迁移与个别旧调用仍可查，下面的滑杆口径才是现行真值。）
-export const BLUR_STRENGTH_OFFSETS = {
-    weak: -1,
-    standard: 0,
-    strong: 2
-} as const;
-export type LyricBlurStrength = keyof typeof BLUR_STRENGTH_OFFSETS;
-
 function baseRadiusForOffset(offset: number): number {
     if (offset === 0) {
         return 0;
@@ -37,42 +28,12 @@ function baseRadiusForOffset(offset: number): number {
     return table[Math.min(Math.abs(offset), table.length - 1)] ?? MAX_BLUR_RADIUS;
 }
 
-// 单行半径：offset = 行下标 - 高亮行下标（负=已唱，正=待唱）。
-export function blurRadiusForOffset(offset: number, strengthOffset = 0): number {
-    const shifted = baseRadiusForOffset(offset) + (offset === 0 ? 0 : strengthOffset);
-    return Math.round(Math.min(RENDER_BLUR_MAX, Math.max(0, shifted)));
-}
-
 // 无级强度（0–100，百分比）：半径 = round(查表半径 × intensity/50)。
 // 50 与旧「标准」档逐行等值（现行观感不变）、0 恒无模糊、100 约两倍；
 // 当前行恒 0（强度再高也不糊正在唱的行）。量化与钳制同查表口径。
 export function blurRadiusForIntensity(offset: number, intensity: number): number {
     const scaled = baseRadiusForOffset(offset) * (Math.max(0, Math.min(100, intensity)) / 50);
     return Math.round(Math.min(RENDER_BLUR_MAX, Math.max(0, scaled)));
-}
-
-// 整盒半径分布：highlighted 为高亮行下标集合（可多行，取最近的一个算距离）；
-// 集合为空回全 0（调用方对「前奏无当前行」另行传首行当焦点，不在这里猜）。
-export function computeBlurRadii(
-    lineCount: number,
-    highlighted: ReadonlySet<number>,
-    strengthOffset = 0
-): number[] {
-    if (lineCount <= 0 || highlighted.size === 0) {
-        return new Array<number>(lineCount > 0 ? lineCount : 0).fill(0);
-    }
-    const radii: number[] = [];
-    for (let i = 0; i < lineCount; i++) {
-        let nearest = Number.POSITIVE_INFINITY;
-        for (const h of highlighted) {
-            const offset = i - h;
-            if (Math.abs(offset) < Math.abs(nearest)) {
-                nearest = offset;
-            }
-        }
-        radii.push(blurRadiusForOffset(nearest, strengthOffset));
-    }
-    return radii;
 }
 
 // 透明度梯度（0.1.136）：层次的主力，模糊只是辅助。按与当前行的距离
@@ -88,8 +49,7 @@ export function lyricOpacityForOffset(offset: number): number {
         : (OPACITY_BY_DISTANCE[distance] ?? 1);
 }
 
-// 整盒半径分布（无级强度版）：与 computeBlurRadii 同分布逻辑，
-// 半径走 blurRadiusForIntensity。播放页现行调用走这一份。
+// 整盒半径分布（无级强度版）：半径走 blurRadiusForIntensity。
 export function computeBlurRadiiByIntensity(
     lineCount: number,
     highlighted: ReadonlySet<number>,
@@ -134,26 +94,6 @@ export function saveLyricBlurEnabled(enabled: boolean): void {
         localStorage.setItem(BLUR_ENABLED_KEY, enabled ? '1' : '0');
     } catch {
         // 存不进只影响下次打开的默认值。
-    }
-}
-
-export function loadLyricBlurStrength(): LyricBlurStrength {
-    try {
-        const raw = localStorage.getItem(BLUR_STRENGTH_KEY);
-        if (raw === 'weak' || raw === 'strong') {
-            return raw;
-        }
-    } catch {
-        // 读不到按标准。
-    }
-    return 'standard';
-}
-
-export function saveLyricBlurStrength(strength: LyricBlurStrength): void {
-    try {
-        localStorage.setItem(BLUR_STRENGTH_KEY, strength);
-    } catch {
-        // 同上。
     }
 }
 

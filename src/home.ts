@@ -2111,11 +2111,6 @@ function renderNeteaseLoginBlock(onState?: (loggedIn: boolean) => void): HTMLEle
     // 旧流程里已发出的请求回来时若令牌已换，一律丢弃——防止一次重复
     // 触发产生两个取码、旧 tick 杀掉新轮询器这类竞态（Claude 实验 2 的一类）。
     let qrToken: object | null = null;
-    // 累计自动换码计数：一次登录尝试内累计，801 不再清零——旧逻辑里
-    // 801 会清零，24 秒短命码每次过期前都有 801 垫底，计数永远涨不到
-    // 上限，等于无限刷码（还可能喂给限流器）。涨满 3 次停下来给手动
-    // 按钮；手动重开（非 auto）时清零，扫码成功流程自然结束。
-    let qrAutoRefreshes = 0;
     // 当前码生成时刻（毫秒）：801 状态里显示“码已生成 Xs”，让短命码
     // 在界面上就能看出来，不用翻日志算。
     let keyBornAt = 0;
@@ -2193,9 +2188,6 @@ function renderNeteaseLoginBlock(onState?: (loggedIn: boolean) => void): HTMLEle
         const token = {};
         qrToken = token;
         qrRunId = ++neteaseQrRunCounter;
-        if (!auto) {
-            qrAutoRefreshes = 0;
-        }
         body.replaceChildren();
         const status = document.createElement('p');
         status.className = 'login-notice';
@@ -2575,7 +2567,6 @@ function loadPosterLayout(): PosterLayout {
 
 let currentPosterLayout: PosterLayout = loadPosterLayout();
 const posterModules = new Set<HTMLElement>();
-const posterLayoutButtons: HTMLButtonElement[] = [];
 
 // 0.1.80 排布工坊（我的页单独做）：每个音源的海报排布可以单独选，
 // 混搭着用；没选或选“跟随全局”时，跟海报区顶部的全局开关走。
@@ -2639,27 +2630,6 @@ function positionPosterThumbs(): void {
     }
 }
 
-function applyPosterLayout(layout: PosterLayout): void {
-    currentPosterLayout = layout;
-    localStorage.setItem(POSTER_LAYOUT_KEY, layout);
-    for (const module of posterModules) {
-        // 混搭的模块跟自己的选择走，只有“跟随全局”的模块才跟全局开关。
-        module.dataset.layout = resolvePosterLayout(module.dataset.sourceKey ?? '');
-        // 入场动画重播：切形态时把 enter 摘掉、强制回流、再挂上，
-        // 卡片 rise 动画重新跑一遍；只在切形态时做，不干扰滚动。
-        module.classList.remove('enter');
-        void module.offsetWidth;
-        module.classList.add('enter');
-    }
-    for (const button of posterLayoutButtons) {
-        button.classList.toggle('is-active', button.dataset.layout === layout);
-    }
-    // 滑块跟激活按钮走：按钮位置要等布局稳定，下一帧再量。
-    requestAnimationFrame(() => {
-        positionPosterThumbs();
-    });
-}
-
 function renderPosterModule(definition: PosterSectionDefinition): HTMLElement {
     const module = document.createElement('section');
     module.className = 'poster-module enter';
@@ -2701,7 +2671,6 @@ function renderPosterModule(definition: PosterSectionDefinition): HTMLElement {
                 positionPosterThumbs();
             });
         });
-        posterLayoutButtons.push(button);
         layoutSwitch.appendChild(button);
     }
     // 0.1.146：版式开关与刷新钮并成头部右侧动作组。刷新＝作废本路
@@ -4252,48 +4221,6 @@ function openPickPlaylistForTracks(tracks: Track[]): void {
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);
     renderList();
-}
-
-// 0.1.132 速记簿：我的页收起模块（卡片头只给总数＋分组计数），
-// 点开进详情页按来源分组管理。
-function renderStashSection(): HTMLElement {
-    const section = document.createElement('section');
-    section.className = 'daily-section stash-section';
-    const head = document.createElement('div');
-    head.className = 'daily-head';
-    const heading = document.createElement('h2');
-    heading.textContent = '速记簿';
-    head.appendChild(heading);
-    const sub = document.createElement('span');
-    sub.className = 'daily-sub';
-    sub.textContent = '随手收的歌 · 按来源分组 · 整组播/加歌单/加队列';
-    head.appendChild(sub);
-    section.appendChild(head);
-    const notice = document.createElement('p');
-    notice.className = 'source-notice stash-summary';
-    section.appendChild(notice);
-    const openButton = document.createElement('button');
-    openButton.type = 'button';
-    openButton.className = 'login-btn';
-    openButton.textContent = '打开速记簿 ›';
-    section.appendChild(openButton);
-    const refresh = (): void => {
-        const tracks = loadStash();
-        if (tracks.length === 0) {
-            notice.textContent = '速记簿是空的，在各页歌曲行点 ＋，选「加入速记簿」先收几首';
-            openButton.disabled = true;
-            return;
-        }
-        const groups = groupStashBySource(tracks);
-        const counts = groups.map((group) => `${sourceLabel(group.source)} ${group.tracks.length}`).join(' · ');
-        notice.textContent = `共 ${tracks.length} 首 · ${counts}`;
-        openButton.disabled = false;
-    };
-    openButton.addEventListener('click', () => {
-        openStashPage(refresh);
-    });
-    refresh();
-    return section;
 }
 
 // 0.1.132 速记簿详情页：按来源分组列歌，每组可整组播／整组加歌单／

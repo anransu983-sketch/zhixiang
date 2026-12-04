@@ -229,6 +229,3 @@ export async function copyPlainText(text: string): Promise<boolean> {
     }
 }
 
-export async function copyLogText(): Promise<boolean> {
-    return copyPlainText(getLogText() || '暂无日志');
-}

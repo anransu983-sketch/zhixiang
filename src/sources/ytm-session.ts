@@ -27,7 +27,6 @@ export type YtmSignInResult =
 
 interface YtmSignInPlugin {
     signIn(): Promise<{ ok?: unknown; cookie?: unknown; userAgent?: unknown }>;
-    probeWatchPage(options: { videoId: string }): Promise<{ raw?: unknown }>;
     extractViaPage(options: { videoId: string }): Promise<{ raw?: unknown; audioUrl?: unknown; audioMime?: unknown; audioItag?: unknown; anyUrl?: unknown; anyMime?: unknown; anyItag?: unknown; tally?: unknown; stateRaw?: unknown }>;
 }
 
@@ -100,40 +99,6 @@ export async function extractYtmViaPage(videoId: string): Promise<YtmPageExtract
             anyItag: typeof ret.anyItag === 'string' ? ret.anyItag : '',
             tally: typeof ret.tally === 'string' ? ret.tally : '',
             stateRaw: typeof ret.stateRaw === 'string' ? ret.stateRaw : ''
-        };
-    } catch {
-        return null;
-    }
-}
-
-// 非原生环境或插件不可用时回 null（探针是诊断，缺了不许影响取链主流程）。
-export async function probeYtmWatchPage(videoId: string): Promise<YtmWatchPageProbe | null> {
-    if (!Capacitor.isNativePlatform()) {
-        return null;
-    }
-    try {
-        const ret = await YtmSignIn.probeWatchPage({ videoId });
-        if (!ret || typeof ret.raw !== 'string' || !ret.raw) {
-            return null;
-        }
-        let inner: unknown = JSON.parse(ret.raw);
-        if (typeof inner === 'string') {
-            inner = JSON.parse(inner);
-        }
-        const o = inner as Record<string, unknown> | null;
-        if (!o) {
-            return null;
-        }
-        return {
-            ok: o.ok === true,
-            status: typeof o.status === 'string' ? o.status : '',
-            reason: typeof o.reason === 'string' ? o.reason : '',
-            hasStreaming: o.hasStreaming === true,
-            audioCount: typeof o.audioCount === 'number' ? o.audioCount : 0,
-            directCount: typeof o.directCount === 'number' ? o.directCount : 0,
-            visitorData:
-                typeof o.visitorData === 'string' && o.visitorData ? o.visitorData : null,
-            err: typeof o.err === 'string' ? o.err : ''
         };
     } catch {
         return null;

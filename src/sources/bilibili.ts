@@ -557,12 +557,6 @@ export async function fetchBilibiliViewInfo(
 }
 
 // 视频简介原文（fetchBilibiliViewInfo 的单字段旧入口，保留兼容）。
-export async function fetchBilibiliVideoDesc(
-    bvid: string,
-    sessionCookie?: string
-): Promise<string | null> {
-    return (await fetchBilibiliViewInfo(bvid, sessionCookie)).desc;
-}
 
 // 视频总时长（秒）：拆歌算最后一段的终点用，取 pagelist 第一 P 的
 // duration（单 P 歌单视频即全长）。拿不到回 null，调用方用搜索结果
@@ -962,3 +956,8 @@ class BilibiliSource implements AudioSource {
 }
 
 export const bilibiliSource = new BilibiliSource();
+
+// 播放中途断流恢复时清直链缓存：旧签名链可能已过期，强制重新取链。
+export function clearBilibiliStreamCache(): void {
+    streamUrlCache.clear();
+}

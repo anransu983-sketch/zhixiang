@@ -12,10 +12,17 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
@@ -68,6 +75,21 @@ public class PlaybackService extends Service {
     private static final String CHANNEL_ID = "zhixiang_playback";
     private static final int NOTIFICATION_ID = 1;
     private static final int ARTWORK_MAX_PX = 512;
+    private static final String TAG = "ZhixiangPlayback";
+    private static final String SNAPSHOT_PREFS = "zhixiang_playback_snapshot";
+
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private boolean focusHeld = false;
+    private boolean foregroundRetryDone = false;
+    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
+        Log.i(TAG, "audioFocus change=" + focusChange);
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS
+                || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            focusHeld = false;
+            PlaybackPlugin.emitMediaAction("pause");
+        }
+    };
 
     private MediaSessionCompat session;
     private ExecutorService artworkExecutor;
@@ -84,6 +106,14 @@ public class PlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        boolean notifPerm = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean batteryIgnored = power != null
+                && power.isIgnoringBatteryOptimizations(getPackageName());
+        Log.i(TAG, "onCreate notifPerm=" + notifPerm + " batteryIgnored=" + batteryIgnored);
         mainHandler = new Handler(Looper.getMainLooper());
         artworkExecutor = Executors.newSingleThreadExecutor();
         session = new MediaSessionCompat(this, "Zhixiang");
@@ -130,8 +160,30 @@ public class PlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
-            return START_STICKY;
+            // 进程被杀后 sticky 重启：有播放快照就前台化为暂停态媒体卡，
+            // 没有就停掉，不留无曲目的 zombie 服务空转（0.1.160）。
+            SharedPreferences prefs = getSharedPreferences(SNAPSHOT_PREFS, MODE_PRIVATE);
+            boolean snapHasMedia = prefs.getBoolean("hasMedia", false);
+            boolean snapPlaying = prefs.getBoolean("playing", false);
+            long snapAt = prefs.getLong("updatedAt", 0);
+            long ageMs = System.currentTimeMillis() - snapAt;
+            Log.i(TAG, "null-restart snapshotHasMedia=" + snapHasMedia
+                    + " snapshotPlaying=" + snapPlaying + " ageMs=" + ageMs);
+            if (snapHasMedia && snapPlaying && ageMs < 6L * 60 * 60 * 1000) {
+                title = prefs.getString("title", "");
+                artist = prefs.getString("artist", "");
+                album = prefs.getString("album", "");
+                hasMedia = true;
+                playing = false;
+                renderNotification();
+                return START_STICKY;
+            }
+            stopSelf();
+            return START_NOT_STICKY;
         }
+        Log.i(TAG, "onStartCommand action=" + intent.getAction()
+                + " flags=" + flags + " startId=" + startId
+                + " hasMedia=" + hasMedia + " playing=" + playing);
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
             stopForegroundCompat();
@@ -173,24 +225,31 @@ public class PlaybackService extends Service {
             return START_STICKY;
         }
         if (ACTION_CLEAR_MEDIA.equals(action)) {
+            // clear 即停：撤前台并停服务，不再渲染纯文本通知续命。
             hasMedia = false;
+            playing = false;
             artwork = null;
             artworkGeneration++;
+            saveSnapshot();
+            abandonAudioFocus();
             if (session != null) {
                 session.setActive(false);
                 session.setPlaybackState(new PlaybackStateCompat.Builder()
                         .setActions(0)
                         .setState(PlaybackStateCompat.STATE_NONE,
-                                PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                                PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 0f)
                         .build());
             }
-            renderNotification();
-            return START_STICKY;
+            stopForegroundCompat();
+            stopSelf();
+            return START_NOT_STICKY;
         }
-        // ACTION_START 与其它：只更新标题/歌手，不动会话与封面——
-        // 若曲目已同步，仍渲染媒体样式，不会被纯文本盖回去。
+        // ACTION_START：JS 只在起播/恢复时发，置 hasMedia+playing 后
+        // 首次渲染即媒体样式，会话先激活再进前台，不留无曲目窗口。
         title = stringExtra(intent, EXTRA_TITLE);
         artist = stringExtra(intent, EXTRA_ARTIST);
+        hasMedia = true;
+        playing = true;
         renderNotification();
         return START_STICKY;
     }
@@ -201,7 +260,20 @@ public class PlaybackService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Log.i(TAG, "onTaskRemoved hasMedia=" + hasMedia + " playing=" + playing);
+        if (hasMedia && playing) {
+            renderNotification();
+        } else {
+            stopSelf();
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
+        Log.i(TAG, "onDestroy hasMedia=" + hasMedia + " playing=" + playing);
+        abandonAudioFocus();
         if (session != null) {
             session.setActive(false);
             session.release();
@@ -269,7 +341,8 @@ public class PlaybackService extends Service {
                             | PlaybackStateCompat.ACTION_PLAY_PAUSE
                             | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
                             | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)
-                    .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN,
+                            playing ? 1.0f : 0f)
                     .build());
             int playPauseIcon = playing
                     ? android.R.drawable.ic_media_pause
@@ -306,7 +379,7 @@ public class PlaybackService extends Service {
                 session.setPlaybackState(new PlaybackStateCompat.Builder()
                         .setActions(0)
                         .setState(PlaybackStateCompat.STATE_NONE,
-                                PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                                PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 0f)
                         .build());
             }
             Notification.Builder builder;
@@ -323,6 +396,16 @@ public class PlaybackService extends Service {
                     .setOngoing(true)
                     .build();
         }
+        saveSnapshot();
+        if (playing) {
+            requestAudioFocus();
+        } else {
+            abandonAudioFocus();
+        }
+        startForegroundLogged(notification);
+    }
+
+    private void startForegroundLogged(Notification notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -332,10 +415,65 @@ public class PlaybackService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
+            foregroundRetryDone = false;
+            Log.i(TAG, "startForeground ok hasMedia=" + hasMedia + " playing=" + playing);
         } catch (Exception e) {
-            // 降级：通知权限缺失或后台启动受限时不崩，服务继续以普通服务存在，
-            // 播放本身不受影响，只是系统可能在资源紧张时回收进程。
+            // 保活失败必须留痕并重试一次：旧版空 catch 吞掉后播放裸奔，
+            // 进程被回收时日志里什么都没有。
+            Log.e(TAG, "startForeground fail err=" + e.getClass().getSimpleName()
+                    + " " + e.getMessage());
+            if (!foregroundRetryDone) {
+                foregroundRetryDone = true;
+                mainHandler.postDelayed(() -> renderNotification(), 500);
+            }
         }
+    }
+
+    private void saveSnapshot() {
+        getSharedPreferences(SNAPSHOT_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("hasMedia", hasMedia)
+                .putBoolean("playing", playing)
+                .putString("title", title)
+                .putString("artist", artist)
+                .putString("album", album)
+                .putLong("updatedAt", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void requestAudioFocus() {
+        if (audioManager == null || focusHeld) {
+            return;
+        }
+        int result;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (focusRequest == null) {
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setOnAudioFocusChangeListener(focusListener)
+                        .build();
+            }
+            result = audioManager.requestAudioFocus(focusRequest);
+        } else {
+            result = audioManager.requestAudioFocus(focusListener,
+                    AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        }
+        focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        Log.i(TAG, "audioFocus request granted=" + focusHeld);
+    }
+
+    private void abandonAudioFocus() {
+        if (audioManager == null || !focusHeld) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+            audioManager.abandonAudioFocusRequest(focusRequest);
+        } else {
+            audioManager.abandonAudioFocus(focusListener);
+        }
+        focusHeld = false;
     }
 
     private void loadArtworkAsync(final int generation, final long albumId, final String coverUrl) {

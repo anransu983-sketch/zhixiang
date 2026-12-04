@@ -21,6 +21,8 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
@@ -120,9 +122,11 @@ public class StreamProxyServer {
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private volatile boolean running;
+    private final Set<Socket> clientSockets = ConcurrentHashMap.newKeySet();
 
     public synchronized int start() throws IOException {
-        if (running && serverSocket != null && !serverSocket.isClosed()) {
+        if (running && serverSocket != null && !serverSocket.isClosed()
+                && acceptThread != null && acceptThread.isAlive()) {
             return serverSocket.getLocalPort();
         }
         stopLocked();
@@ -143,7 +147,8 @@ public class StreamProxyServer {
     }
 
     public synchronized boolean isRunning() {
-        return running && serverSocket != null && !serverSocket.isClosed();
+        return running && serverSocket != null && !serverSocket.isClosed()
+                && acceptThread != null && acceptThread.isAlive();
     }
 
     private void stopLocked() {
@@ -157,22 +162,50 @@ public class StreamProxyServer {
             serverSocket = null;
         }
         acceptThread = null;
+        // 停时关掉活跃连接：旧连接继续写已停代理的数据只会误导恢复判断。
+        for (Socket client : clientSockets) {
+            try {
+                client.close();
+            } catch (IOException e) {
+                // 关闭时异常可忽略。
+            }
+        }
+        clientSockets.clear();
+        Log.i(TAG, "proxy stop");
     }
 
     private void acceptLoop(ServerSocket socket) {
         while (running) {
             try {
                 Socket client = socket.accept();
-                Thread worker = new Thread(() -> handle(client), "zhixiang-proxy-conn");
+                clientSockets.add(client);
+                Thread worker = new Thread(() -> {
+                    try {
+                        handle(client);
+                    } finally {
+                        clientSockets.remove(client);
+                    }
+                }, "zhixiang-proxy-conn");
                 worker.setDaemon(true);
                 worker.start();
             } catch (SocketException e) {
-                // 服务停止时 accept 被打断，属正常退出。
+                if (running) {
+                    // 非停止引起的 accept 死亡：置假并关 socket，下次 start
+                    // 才能真正重启，不再假装仍在运行（0.1.160）。
+                    Log.e(TAG, "acceptLoop exit while running err=" + e.getMessage());
+                    running = false;
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // 关闭时异常可忽略。
+                    }
+                }
                 break;
             } catch (IOException e) {
                 if (!running) {
                     break;
                 }
+                Log.e(TAG, "acceptLoop io err=" + e.getMessage());
             }
         }
     }

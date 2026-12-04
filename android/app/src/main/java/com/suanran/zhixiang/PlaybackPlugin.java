@@ -93,7 +93,6 @@ public class PlaybackPlugin extends Plugin {
             return;
         }
         Intent intent = new Intent(context, PlaybackService.class);
-        intent.setAction(PlaybackService.ACTION_STOP);
         try {
             context.stopService(intent);
             call.resolve();
@@ -158,10 +157,10 @@ public class PlaybackPlugin extends Plugin {
             call.reject("系统服务不可用", "NO_CONTEXT");
             return;
         }
+        // clear 即停服务：直接 stopService，不再起前台服务去清卡。
         Intent intent = new Intent(context, PlaybackService.class);
-        intent.setAction(PlaybackService.ACTION_CLEAR_MEDIA);
         try {
-            startServiceCompat(context, intent);
+            context.stopService(intent);
             call.resolve();
         } catch (Exception e) {
             call.reject("媒体会话同步失败", "MEDIA_SYNC_FAILED", e);

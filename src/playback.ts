@@ -1,7 +1,6 @@
 // 播放引擎（第 5 块）：队列 + 淡入淡出 + 后台保活接线。
 //
 // 对外契约（保持不变 / 新增最小集）：
-// - playTrack(track) 签名不变：点一首即播，内部把它当成单首队列。
 // - playQueue(tracks, index)：点一首即把该区当前列表作为队列，从点中的那首起播。
 // - next() / previous() / togglePlay() / pause() / stop()：最小队列控制。
 // - onTrackChange / onTimeUpdate / getCurrentState：供第 8 块壁纸与视觉订阅状态。
@@ -73,7 +72,7 @@ import {
 import { isBiliSegmentTrack, resolveBiliSegmentMatch } from './bili-segment-match';
 import { getLongResumeMs } from './long-resume';
 import { getSkipIntervals, onSkipChange, type BiliSkipInterval } from './bili-skip';
-import { resolveBiliSkipKey } from './sources/bilibili';
+import { clearBilibiliStreamCache, resolveBiliSkipKey } from './sources/bilibili';
 import type { Track } from './types';
 
 // ---- 淡入淡出常量（集中一处，见文件头注释） ----
@@ -86,6 +85,8 @@ const FADE_STEP_MS = 50;
 export interface PlaybackState {
     track: Track | null;
     playing: boolean;
+    // 已停止（stop/队列播完/全失败）：系统卡据此 clear，不复活暂停态服务。
+    stopped: boolean;
     currentTime: number;
     duration: number;
     queue: Track[];
@@ -248,6 +249,7 @@ let queue: Track[] = [];
 let queueIndex = 0;
 let currentTrack: Track | null = null;
 let playing = false;
+let stopped = true;
 let lastError: string | null = null;
 let currentTime = 0;
 let currentDuration = 0;
@@ -288,6 +290,7 @@ function getCurrentState(): PlaybackState {
     return {
         track: currentTrack,
         playing,
+        stopped,
         currentTime,
         duration: currentDuration,
         queue: [...queue],
@@ -336,7 +339,7 @@ export function getAnalyser(): AnalyserNode | null {
 function ensureAudioContext(): AudioContext | null {
     if (audioContext) {
         if (audioContext.state === 'suspended') {
-            void audioContext.resume();
+            void resumeAudioContext();
         }
         return audioContext;
     }
@@ -352,12 +355,69 @@ function ensureAudioContext(): AudioContext | null {
         analyser.fftSize = 2048;
         analyser.smoothingTimeConstant = 0.8;
         analyser.connect(audioContext.destination);
+        // 0.1.160：上下文被系统挂起时双槽都会静默无声而逻辑状态仍是
+        // 播放中。状态变化记日志，播放中被挂起立即尝试恢复。
+        audioContext.addEventListener('statechange', () => {
+            console.log(
+                `[Playback] ctx statechange to=${audioContext?.state ?? 'none'} playing=${playing}`
+            );
+            if (audioContext?.state === 'suspended' && playing) {
+                void resumeAudioContext();
+            }
+        });
     } catch {
         audioContext = null;
         analyser = null;
         return null;
     }
     return audioContext;
+}
+
+// 恢复 AudioContext 并等结果（2 秒封顶）：只发 resume 不等结果时，
+// 上下文没真正跑起来也会继续淡入，表现为有进度无声音。
+async function resumeAudioContext(): Promise<boolean> {
+    const context = ensureAudioContext();
+    if (!context) {
+        return false;
+    }
+    if (context.state === 'running') {
+        return true;
+    }
+    try {
+        await Promise.race([
+            context.resume(),
+            new Promise<void>((resolve) => {
+                setTimeout(resolve, 2000);
+            })
+        ]);
+    } catch (error) {
+        console.log(
+            `[Playback] ctx resume 失败：${error instanceof Error ? error.message : String(error)}`
+        );
+        return false;
+    }
+    const running = (context.state as string) === 'running';
+    console.log(`[Playback] ctx resume result=${running ? 'running' : context.state}`);
+    return running;
+}
+
+// 起保活服务：5 秒封顶并记成败。失败不中断播放，但必须留日志，
+// 否则保活失效时无从分流（0.1.160 前失败全被空 catch 吞掉）。
+async function startServiceLogged(title: string, artist: string): Promise<void> {
+    const startedAt = Date.now();
+    try {
+        await Promise.race([
+            startPlaybackService(title, artist),
+            new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error('timeout')), 5000);
+            })
+        ]);
+        console.log(`[Playback] FGS start ok ms=${Date.now() - startedAt}`);
+    } catch (error) {
+        console.log(
+            `[Playback] FGS start fail ms=${Date.now() - startedAt} err=${error instanceof Error ? error.message : String(error)}`
+        );
+    }
 }
 
 // ---- B 站拆歌分段曲 ----
@@ -394,10 +454,161 @@ onSkipChange(() => {
 let errorAdvanceTrack: Track | null = null;
 let errorAdvanceCount = 0;
 
+// ---- 0.1.160 播放对账与同曲恢复 ----
+// 逻辑状态 playing 与真实 audio 元素可能脱钩：元素被系统暂停、卡住、
+// 上下文挂起、直链过期时，旧代码既不恢复也不留日志。这里补齐：
+// 事件对账 + 进度看门狗 + 同曲重新取链续播 + 判因心跳日志。
+let loadInFlight = 0;
+let pendingPause = false;
+let activeProxyPort: number | null = null;
+let recoveryTrack: Track | null = null;
+let recoveryCount = 0;
+let recoveryInFlight = false;
+let lastProgressPos = -1;
+let lastProgressAt = 0;
+let lastHeartbeatAt = 0;
+let reconcileHooksInstalled = false;
+
+function currentRelativePos(): number {
+    const audio = activeSlot?.audio;
+    if (!audio || !currentTrack) {
+        return 0;
+    }
+    const segment = segmentRangeOf(currentTrack);
+    if (segment) {
+        return Math.min(Math.max(audio.currentTime - segment.startSec, 0), segment.endSec - segment.startSec);
+    }
+    return Math.max(audio.currentTime, 0);
+}
+
+function cleanupStaleSlot(slot: PlayerSlot): void {
+    try {
+        slot.audio.pause();
+        slot.audio.removeAttribute('src');
+        slot.audio.load();
+    } catch {
+        // 清理失败不影响新 load。
+    }
+}
+
+// 同曲恢复：重新取链并从原位置续播。直链过期、代理换端口、网络抖动
+// 断流时先走这里，恢复失败才按旧路推进下一首。每首最多恢复 2 次，
+// 成功推进进度后计数清零（见 timeupdate）。
+async function recoverCurrentTrack(reason: string): Promise<boolean> {
+    const track = currentTrack;
+    if (!track || recoveryInFlight) {
+        return false;
+    }
+    if (recoveryTrack !== track) {
+        recoveryTrack = track;
+        recoveryCount = 0;
+    }
+    if (recoveryCount >= 2) {
+        console.log(`[Playback] 同曲恢复已达上限 reason=${reason} ${track.title}`);
+        return false;
+    }
+    recoveryCount += 1;
+    recoveryInFlight = true;
+    const pos = currentRelativePos();
+    console.log(
+        `[Playback] 同曲恢复 attempt=${recoveryCount} reason=${reason} pos=${pos.toFixed(1)} ${track.title}`
+    );
+    try {
+        if (track.source === 'bilibili') {
+            clearBilibiliStreamCache();
+        }
+        const result = await startTrack(track, false, pos);
+        if (result === 'ok') {
+            console.log(`[Playback] 同曲恢复成功 pos=${pos.toFixed(1)}`);
+            return true;
+        }
+        return false;
+    } catch (error) {
+        console.log(
+            `[Playback] 同曲恢复失败：${error instanceof Error ? error.message : String(error)}`
+        );
+        return false;
+    } finally {
+        recoveryInFlight = false;
+    }
+}
+
+function installReconcileHooks(): void {
+    if (reconcileHooksInstalled) {
+        return;
+    }
+    reconcileHooksInstalled = true;
+    document.addEventListener('visibilitychange', () => {
+        console.log(
+            `[Playback] visibility=${document.visibilityState} playing=${playing} ctx=${audioContext?.state ?? 'none'}`
+        );
+        if (document.visibilityState === 'visible' && playing && activeSlot && currentTrack) {
+            void (async () => {
+                await resumeAudioContext();
+                const audio = activeSlot?.audio;
+                if (audio && audio.paused && !audio.ended && playing) {
+                    console.log('[Playback] 回前台发现元素已暂停，尝试恢复');
+                    const ok = await recoverCurrentTrack('visibility');
+                    if (!ok && playing) {
+                        void advanceAfterEnded();
+                    }
+                }
+            })();
+        }
+    });
+    setInterval(() => {
+        if (!playing || !activeSlot || !currentTrack) {
+            return;
+        }
+        const audio = activeSlot.audio;
+        const now = Date.now();
+        if (now - lastHeartbeatAt >= 30000) {
+            lastHeartbeatAt = now;
+            console.log(
+                `[Playback] 心跳 pos=${audio.currentTime.toFixed(1)} paused=${audio.paused} readyState=${audio.readyState} networkState=${audio.networkState} ctx=${audioContext?.state ?? 'none'} hidden=${document.hidden} proxyPort=${activeProxyPort ?? 'none'}`
+            );
+        }
+        if (audio.paused && !audio.ended) {
+            console.log('[Playback] 看门狗：逻辑播放中但元素已暂停');
+            void recoverCurrentTrack('watchdog-paused').then((ok) => {
+                if (!ok && playing) {
+                    void advanceAfterEnded();
+                }
+            });
+            return;
+        }
+        if (
+            lastProgressAt > 0 &&
+            now - lastProgressAt >= 15000 &&
+            Math.abs(audio.currentTime - lastProgressPos) < 0.5 &&
+            !audio.ended
+        ) {
+            console.log(
+                `[Playback] 看门狗：进度停滞 pos=${audio.currentTime.toFixed(1)} readyState=${audio.readyState}`
+            );
+            lastProgressAt = now;
+            void recoverCurrentTrack('watchdog-stall').then((ok) => {
+                if (!ok && playing) {
+                    void advanceAfterEnded();
+                }
+            });
+        }
+    }, 5000);
+}
+
 function bindAudioEvents(slot: PlayerSlot, audio: HTMLAudioElement): void {
     audio.addEventListener('timeupdate', () => {
         if (activeSlot !== slot || !currentTrack) {
             return;
+        }
+        // 进度真推进时清错误/恢复计数：旧错误不与新错误累计。
+        if (Math.abs(audio.currentTime - lastProgressPos) >= 1) {
+            lastProgressPos = audio.currentTime;
+            lastProgressAt = Date.now();
+            errorAdvanceCount = 0;
+            if (recoveryTrack === currentTrack) {
+                recoveryCount = 0;
+            }
         }
         // 自定义跳过区间：进度进入区间直接跳到区间尾（绝对时间口径，
         // 分段曲同样适用；跳过段尾时分段推进在下一拍自然触发）。
@@ -507,8 +718,68 @@ function bindAudioEvents(slot: PlayerSlot, audio: HTMLAudioElement): void {
             emitTrackChange();
             return;
         }
+        // 0.1.160：中途断流先同曲恢复（重新取链续原位置），
+        // 接近曲尾的读错误按播完推进，恢复失败才推进。
+        const remainingSec =
+            Number.isFinite(audio.duration) && audio.duration > 0
+                ? audio.duration - audio.currentTime
+                : Number.POSITIVE_INFINITY;
+        if (remainingSec > 3) {
+            void recoverCurrentTrack('audio-error').then((ok) => {
+                if (!ok && playing) {
+                    console.log('[Playback] 同曲恢复失败，推进下一首');
+                    void advanceAfterEnded();
+                }
+            });
+            return;
+        }
         console.log('[Playback] 播放中途出错，推进下一首');
         void advanceAfterEnded();
+    });
+    // 0.1.160 对账事件：元素被系统暂停/卡住时逻辑状态仍是播放中，
+    // 旧代码对此零监听、零日志，表现为听着听着断了。
+    audio.addEventListener('pause', () => {
+        if (activeSlot !== slot || !playing || audio.ended) {
+            return;
+        }
+        console.log(
+            `[Playback] audio event=pause pos=${audio.currentTime.toFixed(1)} readyState=${audio.readyState} ctx=${audioContext?.state ?? 'none'} hidden=${document.hidden}`
+        );
+        void (async () => {
+            await resumeAudioContext();
+            if (activeSlot === slot && playing && audio.paused && !audio.ended) {
+                const ok = await recoverCurrentTrack('audio-pause');
+                if (!ok && playing) {
+                    void advanceAfterEnded();
+                }
+            }
+        })();
+    });
+    audio.addEventListener('waiting', () => {
+        if (activeSlot !== slot) {
+            return;
+        }
+        console.log(
+            `[Playback] audio event=waiting pos=${audio.currentTime.toFixed(1)} readyState=${audio.readyState} networkState=${audio.networkState}`
+        );
+    });
+    audio.addEventListener('stalled', () => {
+        if (activeSlot !== slot) {
+            return;
+        }
+        console.log(
+            `[Playback] audio event=stalled pos=${audio.currentTime.toFixed(1)} readyState=${audio.readyState} networkState=${audio.networkState}`
+        );
+    });
+    audio.addEventListener('playing', () => {
+        if (activeSlot !== slot) {
+            return;
+        }
+        lastProgressPos = audio.currentTime;
+        lastProgressAt = Date.now();
+        console.log(
+            `[Playback] audio event=playing pos=${audio.currentTime.toFixed(1)} ctx=${audioContext?.state ?? 'none'}`
+        );
     });
 }
 
@@ -924,8 +1195,26 @@ export function refreshAutoMix(): void {
 
 // 起歌结果：'ok'＝已接管当前槽；'stale'＝取链／播放期间已有更新的起歌，
 // 本尝试已过时——调用方不得把它当失败跳歌，也不得动播放状态。
-async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'stale'> {
+async function startTrack(
+    track: Track,
+    crossfade: boolean,
+    startAtSec?: number
+): Promise<'ok' | 'stale'> {
     const loadId = ++loadCounter;
+    loadInFlight += 1;
+    try {
+        return await startTrackInner(track, crossfade, loadId, startAtSec);
+    } finally {
+        loadInFlight -= 1;
+    }
+}
+
+async function startTrackInner(
+    track: Track,
+    crossfade: boolean,
+    loadId: number,
+    startAtSec?: number
+): Promise<'ok' | 'stale'> {
     const oldSlot = activeSlot;
     const resolved = await resolvePlayUrl(track);
     // 取链期间已有更新的起歌：连槽都不碰，直接过时退出。
@@ -955,8 +1244,10 @@ async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'sta
     await waitPrebuffer(audio, loadId, track.source === 'local');
     if (loadId !== loadCounter) {
         console.log(`[Playback] 起歌已过时 lid=${loadId}（预缓冲期间被新起歌取代）`);
+        cleanupStaleSlot(newSlot);
         return 'stale';
     }
+    await resumeAudioContext();
     try {
         await audio.play();
     } catch (error) {
@@ -1004,6 +1295,7 @@ async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'sta
     // play 成功后又被更新的起歌抢先：不接管 activeSlot，让新 load 赢。
     if (loadId !== loadCounter) {
         console.log(`[Playback] 起歌已过时 lid=${loadId}（play 成功后被新起歌取代）`);
+        cleanupStaleSlot(newSlot);
         return 'stale';
     }
     // 分段曲：赶在淡入开始前把落点跳到段首；状态时间保持相对量
@@ -1011,7 +1303,15 @@ async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'sta
     // 流不支持跳转时静默从头播，不抛错打断起播。
     const segment = segmentRangeOf(track);
     let resumeSec = 0;
-    if (segment) {
+    if (typeof startAtSec === 'number' && startAtSec > 0) {
+        // 同曲恢复：跳回断流位置（分段曲入参是相对段首的秒数）。
+        try {
+            audio.currentTime = segment ? segment.startSec + startAtSec : startAtSec;
+            resumeSec = startAtSec;
+        } catch {
+            // 流不支持跳转时从头播。
+        }
+    } else if (segment) {
         try {
             audio.currentTime = segment.startSec;
         } catch {
@@ -1051,16 +1351,16 @@ async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'sta
         });
     }
     playing = true;
+    stopped = false;
     lastError = null;
     currentTime = resumeSec;
     currentDuration = track.durationMs ?? 0;
+    errorAdvanceCount = 0;
+    activeProxyPort = resolved.proxyPort ?? null;
+    lastProgressPos = audio.currentTime;
+    lastProgressAt = Date.now();
+    installReconcileHooks();
     emitTrackChange();
-    // 保活：起前台服务失败不中断播放（原生侧降级，见文件头）。
-    try {
-        await startPlaybackService(track.title, track.artist);
-    } catch {
-        // 忽略：继续播，只是后台保活可能失效。
-    }
     // AutoMix 的响度增益目标只对紧接着的这一次起播生效，消费即复原。
     const fadeTarget = pendingFadeTarget;
     pendingFadeTarget = 1;
@@ -1075,6 +1375,15 @@ async function startTrack(track: Track, crossfade: boolean): Promise<'ok' | 'sta
         }
     } else {
         fadeSlotTo(newSlot, fadeTarget, FADE_IN_MS);
+    }
+    // 保活：先淡入再起前台服务（服务启动慢/失败不再挡声音），
+    // 成败都记日志（startServiceLogged 内部封顶 5 秒）。
+    void startServiceLogged(track.title, track.artist);
+    if (pendingPause) {
+        pendingPause = false;
+        console.log('[Playback] 加载期暂停意图生效，接管后立即暂停');
+        pause();
+        return 'ok';
     }
     // 新曲接管：AutoMix 采样按本 load 重新起（开关关或无图时内部空转退出）。
     startAutoMixSampler(loadId);
@@ -1300,6 +1609,7 @@ async function advanceAfterEndedInner(opts?: { crossfade?: boolean; automix?: bo
             return;
         } catch {
             playing = false;
+            stopped = true;
             lastError = '播放失败，请换一首试试';
             emitTrackChange();
             try {
@@ -1325,6 +1635,7 @@ async function advanceAfterEndedInner(opts?: { crossfade?: boolean; automix?: bo
             return;
         }
         playing = false;
+        stopped = true;
         lastError = skipAllMessage(shuffleResult.failed);
         emitTrackChange();
         try {
@@ -1353,6 +1664,7 @@ async function advanceAfterEndedInner(opts?: { crossfade?: boolean; automix?: bo
         }
         // 队列播完：停前台服务与代理，状态回到未播放。
         playing = false;
+        stopped = true;
         emitTrackChange();
         try {
             await stopPlaybackService();
@@ -1376,6 +1688,7 @@ async function advanceAfterEndedInner(opts?: { crossfade?: boolean; automix?: bo
     if (!result.played) {
         // 剩余曲目全播不了：按播完处理，停前台服务与代理。
         playing = false;
+        stopped = true;
         lastError = skipAllMessage(result.failed);
         emitTrackChange();
         try {
@@ -1391,9 +1704,6 @@ async function advanceAfterEndedInner(opts?: { crossfade?: boolean; automix?: bo
     }
 }
 
-export async function playTrack(track: Track): Promise<void> {
-    await playQueue([track], 0);
-}
 
 // 正在进行的点播键（同队列同起点）：移动端连点两次会同时起两个
 // playQueue，两个槽各载同一 URL，表现为一首歌两次探针＋两次取链，
@@ -1612,6 +1922,7 @@ export async function next(): Promise<void> {
     if (!result.played) {
         // 全部失败：下标不前移（仍可重试），只停播放并提示。
         playing = false;
+        stopped = true;
         lastError = skipAllMessage(result.failed);
         emitTrackChange();
     }
@@ -1671,13 +1982,22 @@ export async function previous(): Promise<void> {
     if (!result.played) {
         // 全部失败：下标不动（仍可重试），只停播放并提示。
         playing = false;
+        stopped = true;
         lastError = skipAllMessage(result.failed);
         emitTrackChange();
     }
 }
 
 export function pause(): void {
-    if (!activeSlot || !playing) {
+    if (!playing) {
+        // 加载期按暂停：记下意图，接管时立即暂停，不再加载完照样起播。
+        if (loadInFlight > 0) {
+            pendingPause = true;
+            console.log('[Playback] 加载期收到暂停，记为待生效意图');
+        }
+        return;
+    }
+    if (!activeSlot) {
         return;
     }
     stopAutoMixSampler();
@@ -1750,22 +2070,50 @@ export async function resume(): Promise<void> {
     }
     // 先清掉暂停时排队的淡出后 pause，避免恢复后被旧计时器误停。
     clearFadeTimers(activeSlot);
+    await resumeAudioContext();
+    // 代理已停/换端口时旧 src 指向死端口：重新取链续原位置，
+    // 不再对旧元素硬 play（0.1.160 前恢复必然失败或无声）。
+    if (currentTrack.source !== 'local' && activeProxyPort !== null) {
+        try {
+            const port = await ensureStreamProxy();
+            if (port !== activeProxyPort) {
+                console.log(
+                    `[Playback] 恢复时代理端口已变 ${activeProxyPort}→${port}，重新取链`
+                );
+                const ok = await recoverCurrentTrack('resume-proxy-changed');
+                if (!ok) {
+                    lastError = '播放失败，请换一首试试';
+                    emitTrackChange();
+                }
+                return;
+            }
+        } catch {
+            const ok = await recoverCurrentTrack('resume-proxy-fail');
+            if (!ok) {
+                lastError = '播放失败，请换一首试试';
+                emitTrackChange();
+            }
+            return;
+        }
+    }
     try {
         await activeSlot.audio.play();
     } catch {
-        lastError = '播放失败，请换一首试试';
-        emitTrackChange();
+        const ok = await recoverCurrentTrack('resume-play-fail');
+        if (!ok) {
+            lastError = '播放失败，请换一首试试';
+            emitTrackChange();
+        }
         return;
     }
     playing = true;
+    stopped = false;
     lastError = null;
+    lastProgressPos = activeSlot.audio.currentTime;
+    lastProgressAt = Date.now();
     emitTrackChange();
-    try {
-        await startPlaybackService(currentTrack.title, currentTrack.artist);
-    } catch {
-        // 忽略，继续播。
-    }
     fadeSlotTo(activeSlot, 1, FADE_RESUME_MS);
+    void startServiceLogged(currentTrack.title, currentTrack.artist);
     // 恢复播放后 AutoMix 采样跟着回来（当前曲的 load 不变）。
     startAutoMixSampler(loadCounter);
 }
@@ -1799,12 +2147,20 @@ export async function togglePlay(): Promise<void> {
 
 export async function stop(): Promise<void> {
     // 停止也是新意图：在途的起歌与跳歌循环凭它过时退出，不再起新 load。
+    // 同时 bump loadCounter：在途 startTrack 的过时判断只看它，
+    // 不 bump 时停止发生在取链期间仍会被起歌接管（0.1.160 修）。
     ++playIntent;
+    ++loadCounter;
+    pendingPause = false;
     stopAutoMixSampler();
     if (activeSlot) {
         fadeOutAndPause(activeSlot, FADE_OUT_MS);
     }
     playing = false;
+    stopped = true;
+    // 停后清当前曲：媒体同步据此 clear 系统卡，不再把暂停态服务拉回来。
+    currentTrack = null;
+    activeProxyPort = null;
     emitTrackChange();
     try {
         await stopPlaybackService();

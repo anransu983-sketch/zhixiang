@@ -82,7 +82,7 @@ import { linesToLrc } from './batch-writeback';
 import { clearLyricFont, getLyricFontName, importLyricFont, LYRIC_FONT_CSS, restoreLyricFont } from './lyric-font';
 import { checkAllFilesAccess, getLocalCoverDataUrl, getLocalCoverFromNetease, getLocalPath, getLocalSidecarCoverDataUrl, requestAllFilesAccess, saveFileToDownloads, writeSidecar } from './sources/local';
 import { sampleCoverColor } from './cover-color';
-import { posterFallbackBackground, posterHue } from './posters';
+import { posterFallbackBackground } from './posters';
 import { neteaseOriginalCover } from './sources/netease';
 import { runFirstOpenPerfCheck } from './perf-check';
 import { getLastYtmStreamMeta } from './sources/ytm';
@@ -100,7 +100,6 @@ let toggleLyricSelection: ((index: number, lineEl: HTMLElement) => void) | null 
 let refreshPage: ((state: PlaybackState) => void) | null = null;
 let renderLyricsPage: ((note: string | null) => void) | null = null;
 let highlightLinePage: ((index: number, behavior?: ScrollBehavior) => void) | null = null;
-let updateDegradedNotePage: (() => void) | null = null;
 let toggles: VisualToggles = loadVisualToggles();
 let lyricLines: LyricLine[] = [];
 // 歌词过滤（0.1.132）：rawLyricLines 是 fetchLyrics 回的原始行，
@@ -2150,7 +2149,6 @@ function buildPlayerPage(): HTMLElement {
             (toggles.particles || toggles.pulse)
         );
     };
-    updateDegradedNotePage = updateDegradedNote;
 
     // 副歌刻度定位（本项）：只在开关开且当前曲有副歌起点时画，位置
     // 按 duration 算；太靠两端等于没信息，不画（与 Folia 的
@@ -2884,10 +2882,6 @@ function refreshFromState(state: PlaybackState): void {
         void pushWallpaperState();
     });
     void pushWallpaperState();
-}
-
-function updateDegradedNote(): void {
-    updateDegradedNotePage?.();
 }
 
 async function pushWallpaperState(): Promise<void> {

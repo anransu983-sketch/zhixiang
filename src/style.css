@@ -97,28 +97,6 @@ body {
     font-size: 20px;
 }
 
-.feature-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 12px;
-}
-
-.feature-list li {
-    padding: 14px 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--card);
-}
-
-.now-playing {
-    padding: 12px 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--card);
-}
-
 /* 底部迷你播放条（0.1.44 单坞设计）：60px 一行，悬浮在 Tab 栏上方 8px；
    空闲时 48px，只留文字＋禁用播放圆。 */
 .home > .now-playing-bar,
@@ -1059,12 +1037,6 @@ body {
     margin: 0;
 }
 
-.layout-mix-sub {
-    margin: 4px 0 12px;
-    color: var(--text-2);
-    font-size: 13px;
-}
-
 .layout-mix-row {
     display: flex;
     flex-wrap: wrap;
@@ -1170,12 +1142,6 @@ body {
 /* 3D 歌单架（第 7 块）：纯 CSS 3D 多层架子，不用图片素材做架子。
    每层一排站着的歌单 + 底部一根架板；整体只给轻微倾角，
    不做拖拽旋转与复杂动画；横向滑动靠 overflow-x 滚动。 */
-.shelf-hint {
-    margin: 0;
-    color: var(--muted);
-    font-size: 14px;
-}
-
 .shelf-layer h3 {
     margin: 16px 0 12px;
     font-size: 16px;
@@ -3040,24 +3006,10 @@ body {
     font-size: 12px;
 }
 
-.developer-actions .login-btn {
-    height: 34px;
-    padding: 0 14px;
-    border-radius: 10px;
-}
-
 .dev-search:focus,
 .dev-select:focus {
     outline: none;
     box-shadow: 0 0 0 3px rgba(255, 126, 182, 0.35);
-}
-
-.developer-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-    margin-bottom: 10px;
 }
 
 .dev-console-label {

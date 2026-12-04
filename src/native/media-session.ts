@@ -26,6 +26,8 @@ import {
 
 let started = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let syncSeq = 0;
+let lastSyncKey = '';
 
 export function initMediaSession(): void {
     if (started) {
@@ -51,11 +53,20 @@ export function initMediaSession(): void {
 }
 
 async function syncMediaSession(): Promise<void> {
+    const seq = ++syncSeq;
     try {
         const state = getCurrentState();
         const track = state.track;
-        if (!track) {
-            await clearMediaSession();
+        if (!track || state.stopped) {
+            if (lastSyncKey !== 'clear') {
+                lastSyncKey = 'clear';
+                await clearMediaSession();
+                console.log(`[MediaSession] sync seq=${seq} clear ok`);
+            }
+            return;
+        }
+        const syncKey = `${track.id}|${state.playing}`;
+        if (syncKey === lastSyncKey) {
             return;
         }
         const coverUrl = track.coverUrl ?? '';
@@ -85,9 +96,17 @@ async function syncMediaSession(): Promise<void> {
             media.albumId = albumId;
         }
         await setMediaSessionTrack(media);
+        if (seq !== syncSeq) {
+            return;
+        }
         await setMediaSessionPlaying(state.playing);
-    } catch {
-        // 静默：系统卡同步失败不影响播放。
+        lastSyncKey = syncKey;
+        console.log(`[MediaSession] sync seq=${seq} track=${track.title} playing=${state.playing} ok`);
+    } catch (error) {
+        // 同步失败不影响播放，但留日志分流（0.1.160 前全静默）。
+        console.log(
+            `[MediaSession] sync seq=${seq} fail err=${error instanceof Error ? error.message : String(error)}`
+        );
     }
 }
 

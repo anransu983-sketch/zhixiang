@@ -91,11 +91,6 @@ export function clearSession(): void {
     }
 }
 
-// 登录态只认 MUSIC_U：游客 cookie 没有它，绝不能算登录。
-export function hasMusicU(cookie: string): boolean {
-    return /(?:^|;\s*)MUSIC_U=[^;]+/.test(cookie);
-}
-
 // 有会话时给请求头补 Cookie；无会话时原样返回，不改调用方的其它头。
 export function withSessionCookie(headers: Record<string, string>): Record<string, string> {
     const session = loadSession();
@@ -231,16 +226,6 @@ function mergeQrCookies(bodyCookie: unknown, dataCookie: unknown, setCookies: st
     return [...seen.values()].join('; ');
 }
 
-function cookieFromSetCookies(setCookies: string[] | undefined): string {
-    if (!setCookies || setCookies.length === 0) {
-        return '';
-    }
-    const seen = new Map<string, string>();
-    for (const entry of setCookies) {
-        addCookiePairs(seen, entry, true);
-    }
-    return [...seen.values()].join('; ');
-}
 
 // 上一次检查的 key 前缀与身份指纹：变化才记一行（正常轮询 3 秒一次
 // 全记会刷满控制台）；key 或身份一变就说明有第二个轮询器或头被换了。

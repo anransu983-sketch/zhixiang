@@ -82,7 +82,13 @@ async function request(
     body?: string
 ): Promise<HttpResponse> {
     try {
-        const response = await HttpBridge.request({ url, method, headers, body });
+        // 总时限 30 秒：慢滴响应不能无限挂住取链（0.1.160）。
+        const response = await Promise.race([
+            HttpBridge.request({ url, method, headers, body }),
+            new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error('网络请求超时，请稍后重试')), 30000);
+            })
+        ]);
         // setCookiesJoined 优先：每行一条完整 Set-Cookie，Expires 里的逗号
         // 不会被误切；老字段只作兜底（仍按 "[a, b]" 格式归一化）。
         if (typeof response.setCookiesJoined === 'string' && response.setCookiesJoined) {

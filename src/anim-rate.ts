@@ -14,7 +14,6 @@
 const ANIM_RATE_KEY = 'zx.player.animRate';
 export const ANIM_RATE_MIN = 0.5;
 export const ANIM_RATE_MAX = 2;
-export const ANIM_RATE_STEP = 0.1;
 
 export function loadAnimRate(): number {
     try {
