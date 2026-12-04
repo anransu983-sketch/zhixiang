@@ -4183,3 +4183,114 @@ body.perf-mode * {
 
 /* B站跳过区间（借鉴 NeriPlayer） */
 .skip-interval-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px; font-size: 14px; }
+
+/* 0.1.173 其他页面布局全改（审计项） */
+:root {
+    --text-1: var(--text);
+}
+
+.mine-tile-grid > :last-child {
+    grid-column: 1 / -1;
+}
+
+.mine-tile-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mine-sub-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.daily-page-head {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--surface-2);
+    border-radius: 0 0 14px 14px;
+}
+
+.daily-page h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.pl-create-row .login-btn,
+.pl-order-bar .login-btn {
+    margin-bottom: 0;
+}
+
+.daily-page .login-btn + .login-btn {
+    margin-left: 8px;
+}
+
+.roam-scene-btn,
+.roam-end-btn {
+    color: var(--text);
+    background: var(--surface-1);
+}
+
+.roam-status {
+    color: var(--text-2);
+}
+
+.roam-scene-row,
+.roam-status-row {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.dev-console-row {
+    flex-wrap: wrap;
+}
+
+.track-row,
+.pl-row {
+    background: var(--surface-1);
+}
+
+.player-cover-large {
+    width: min(280px, 100%);
+    height: auto;
+}
+
+.player-title {
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.player-artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.player-bottom-row2 {
+    gap: 6px;
+}
+
+.player-bottom-row2 > * {
+    font-size: 11px;
+    padding: 4px 8px;
+}
+
+.player-sheet-card {
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+}
+
+.bili-featured-artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bili-featured-play {
+    flex: none;
+}
