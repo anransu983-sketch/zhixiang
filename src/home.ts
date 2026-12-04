@@ -506,8 +506,13 @@ export function renderHome(): HTMLElement {
     pickerButton.addEventListener('click', () => {
         pickerMenu.hidden = !pickerMenu.hidden;
     });
+    document.addEventListener('pointerdown', (event) => {
+        if (!pickerMenu.hidden && !pickerRow.contains(event.target as Node)) {
+            pickerMenu.hidden = true;
+        }
+    });
     pickerRow.append(pickerButton, pickerMenu);
-    unifiedBlock.insertBefore(pickerRow, unifiedBody);
+    unifiedBlock.insertBefore(pickerRow, sharedSearchWrap);
 
     function dailyConfigFor(tabId: HomeTabId): DailyConfig | undefined {
         if (tabId === 'netease') {
@@ -540,9 +545,14 @@ export function renderHome(): HTMLElement {
         return undefined;
     }
 
+    const listScrollTops = new Map<HomeTabId, number>();
     function ensureUnifiedSection(tabId: HomeTabId): void {
         if (unifiedCurrent?.sourceId === tabId) {
             return;
+        }
+        const oldList = unifiedBody.querySelector('.track-list');
+        if (oldList && unifiedCurrent) {
+            listScrollTops.set(unifiedCurrent.sourceId, oldList.scrollTop);
         }
         const source = SOURCES.find((item) => item.id === tabId);
         if (!source) {
@@ -555,6 +565,10 @@ export function renderHome(): HTMLElement {
         }, dailyConfigFor(tabId), { wrap: sharedSearchWrap, input: sharedSearch, signal: controller.signal });
         unifiedBody.replaceChildren(created.block);
         unifiedCurrent = { sourceId: tabId, search: created.search, controller };
+        const newList = created.block.querySelector('.track-list');
+        if (newList) {
+            newList.scrollTop = listScrollTops.get(tabId) ?? 0;
+        }
     }
 
     function updateUnified(tabId: HomeTabId): void {
@@ -606,6 +620,7 @@ export function renderHome(): HTMLElement {
         if (!record) {
             record = mountPage(tabId);
         }
+        pagesWrap.hidden = tabId !== 'me';
         for (const [id, other] of pages) {
             other.page.hidden = id !== tabId;
         }
@@ -636,8 +651,10 @@ export function renderHome(): HTMLElement {
         // 滑动指示条：按激活按钮实测位置走，不用 25% 估算（padding/gap 会偏）。
         const activeButton = tabButtons.get(tabId === 'me' ? 'me' : 'home');
         if (activeButton && tabIndicator) {
-            tabIndicator.style.width = `${activeButton.offsetWidth}px`;
-            tabIndicator.style.transform = `translateX(${activeButton.offsetLeft}px)`;
+            requestAnimationFrame(() => {
+                tabIndicator.style.width = `${activeButton.offsetWidth}px`;
+                tabIndicator.style.transform = `translateX(${activeButton.offsetLeft}px)`;
+            });
         }
         window.scrollTo(0, scrollTops.get(tabId) ?? 0);
     }

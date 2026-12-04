@@ -4335,3 +4335,25 @@ body.perf-mode * {
 .track-list.daily-collapsed > li:nth-child(n + 4) {
     display: none;
 }
+
+/* 0.1.178 首页布局审计修复 */
+.unified-search {
+    height: calc(100dvh - 24px - env(safe-area-inset-top) - 24px - var(--nav-h) - var(--np-h) - 24px - env(safe-area-inset-bottom));
+}
+
+.home:has(.offline-banner:not([hidden])) .unified-search {
+    height: calc(100dvh - 24px - env(safe-area-inset-top) - 24px - 45px - var(--nav-h) - var(--np-h) - 24px - env(safe-area-inset-bottom));
+}
+
+.search-more[hidden],
+.artist-box[hidden] {
+    display: none;
+}
+
+.source-search-wrap {
+    position: static;
+}
+
+.source-empty-icon {
+    margin-top: 12vh;
+}
