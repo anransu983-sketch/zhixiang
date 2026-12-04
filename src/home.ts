@@ -5829,6 +5829,34 @@ function renderSourceSection(
     trackList.className = 'track-list';
     block.appendChild(trackList);
 
+    // 0.1.175 每日推荐条：标题＋播放全部＋展开/收起（默认只露前 3 首，
+    // 播放全部永远播整单）。搜索态隐藏。
+    const dailyBar = document.createElement('div');
+    dailyBar.className = 'daily-bar';
+    dailyBar.hidden = true;
+    const dailyTitle = document.createElement('span');
+    dailyTitle.className = 'daily-bar-title';
+    const dailyPlayAll = document.createElement('button');
+    dailyPlayAll.type = 'button';
+    dailyPlayAll.className = 'daily-bar-btn';
+    dailyPlayAll.textContent = '▶ 播放全部';
+    const dailyToggle = document.createElement('button');
+    dailyToggle.type = 'button';
+    dailyToggle.className = 'daily-bar-btn';
+    let dailyExpanded = false;
+    dailyPlayAll.addEventListener('click', () => {
+        if (loadedTracks.length > 0) {
+            void playQueue(loadedTracks, 0);
+        }
+    });
+    dailyToggle.addEventListener('click', () => {
+        dailyExpanded = !dailyExpanded;
+        trackList.classList.toggle('daily-collapsed', !dailyExpanded);
+        dailyToggle.textContent = dailyExpanded ? '收起 ▲' : `展开全部 ${loadedTracks.length} 首 ▼`;
+    });
+    dailyBar.append(dailyTitle, dailyPlayAll, dailyToggle);
+    block.insertBefore(dailyBar, trackList);
+
     const artistBox = document.createElement('div');
     artistBox.className = 'artist-box';
     artistBox.hidden = true;
@@ -5929,6 +5957,12 @@ function renderSourceSection(
             updateMoreButton();
             renderTracks(trackList, tracks, status);
             trackList.hidden = false;
+            dailyExpanded = false;
+            trackList.classList.toggle('daily-collapsed', tracks.length > 3);
+            dailyTitle.textContent = daily.title;
+            dailyToggle.textContent = `展开全部 ${tracks.length} 首 ▼`;
+            dailyToggle.hidden = tracks.length <= 3;
+            dailyBar.hidden = tracks.length === 0;
             syncListPlayAll();
             if (tracks.length === 0) {
                 notice.textContent = `今天还没有${daily.title}`;
@@ -5992,6 +6026,8 @@ function renderSourceSection(
             await showDaily(token);
             return;
         }
+        dailyBar.hidden = true;
+        trackList.classList.remove('daily-collapsed');
         if (daily && listHeadTitle && listHeadSub) {
             listHeadTitle.textContent = '搜索结果';
             listHeadSub.textContent = source.label;

@@ -4303,3 +4303,35 @@ body.perf-mode * {
 .unified-body .source-section .track-list {
     align-content: start;
 }
+
+/* 0.1.175 每日推荐条与折叠 */
+.daily-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.daily-bar[hidden] {
+    display: none;
+}
+
+.daily-bar-title {
+    font-weight: 600;
+    margin-right: auto;
+}
+
+.daily-bar-btn {
+    padding: 5px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    background: var(--surface-1);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.track-list.daily-collapsed > li:nth-child(n + 4) {
+    display: none;
+}
