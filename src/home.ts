@@ -9,16 +9,10 @@ import { pushBackHandler } from './back-stack';
 import { openFootprintPage } from './footprint';
 import type { PlaybackState } from './playback';
 import {
-    POSTER_SECTIONS,
     POSTER_TTL_MS,
-    friendlyPosterError,
-    invalidatePosterCache,
-    isPosterCacheExpired,
     posterFallbackBackground,
     posterHue
-, loadPersistedPosters } from './posters';
-import type { PosterSectionDefinition } from './posters';
-import { destroyShelfLayer, renderShelfLayer } from './shelf';
+} from './posters';
 import { clearLogs, copyPlainText, getLogEntries, getLogModules, getLogText, subscribeLogs, type LogEntry } from './logger';
 import {
     applyPerfMode,
@@ -62,7 +56,7 @@ import {
     startRoaming
 } from './roaming';
 import type { RoamScene } from './roaming';
-import { fetchNeteaseDailySongs, fetchNeteasePlaylistTracks } from './sources/netease';
+import { fetchNeteaseDailySongs } from './sources/netease';
 import { tryRecognizeLink } from './link-recognize';
 import { initOfflineTracking, isOffline, onOfflineChange } from './offline';
 import { loadPlaylistCache, savePlaylistCache } from './playlist-cache';
@@ -89,7 +83,7 @@ import {
     loadYtmSession,
     signInYtm
 } from './sources/ytm-session';
-import type { AudioSource, Poster, Track } from './types';
+import type { AudioSource, Track } from './types';
 
 // 第 8 块已接上：歌词动态壁纸与四项视觉都在播放页里，清单不再列它。
 
@@ -506,9 +500,8 @@ export function renderHome(): HTMLElement {
         if (!source) {
             return;
         }
-        const created = renderSourceSection(source, status, (query) => {
-            // 有查询时对应源页海报区收成细条，结果接管页面。
-            pages.get(tabId)?.page.classList.toggle('has-query', query.trim().length > 0);
+        const created = renderSourceSection(source, status, () => {
+            // 0.1.165：源页已删，有查询不再收海报区，列表即页面。
         }, dailyConfigFor(tabId));
         unifiedBody.appendChild(created.block);
         unifiedSections.set(tabId, created);
@@ -547,34 +540,11 @@ export function renderHome(): HTMLElement {
             pagesWrap.appendChild(page);
             return record;
         }
-        const source = SOURCES.find((item) => item.id === tabId);
-        const definition = POSTER_SECTIONS.find((item) => item.key === tabId);
-        if (!source) {
-            throw new Error(`未知 Tab：${tabId}`);
-        }
-        // 0.1.163：源页只剩所选源的榜单与专属区，页头标题去掉——
-        // 统一推荐页顶部的歌源签已经标明当前源，不再各源一页头。
+        // 0.1.165：四个歌源不再各有一页。首页只有统一推荐页
+        // （unifiedBlock），底部 Tab 只选源；源页占位为空，专属区
+        // （私藏/词图写回/B站收藏）搬进「我的」子页，海报榜单下线。
         const page = document.createElement('div');
         page.className = 'tab-page';
-
-        if (definition) {
-            page.appendChild(renderPosterModule(definition));
-        }
-
-        if (tabId === 'local') {
-            page.appendChild(renderMyImportsSection());
-            page.appendChild(renderWritebackSection());
-        }
-
-        if (tabId === 'bilibili') {
-            // 0.1.113：登录框搬去听歌钥匙，B站页只剩发现区＋收藏夹区。
-            page.appendChild(renderBilibiliDiscoverySection(status));
-            page.appendChild(renderBiliPlaylistSection(status));
-            page.appendChild(renderBiliFavSection());
-        }
-
-        // 0.1.163：每个源页不再自带搜索推荐，统一搜索推荐块在页外
-        // （见 unifiedBlock），源页只留海报与本源专属区。
         const record: TabPage = { page };
         pages.set(tabId, record);
         pagesWrap.appendChild(page);
@@ -616,15 +586,7 @@ export function renderHome(): HTMLElement {
             tabIndicator.style.transform = `translateX(${activeButton.offsetLeft}px)`;
         }
         window.scrollTo(0, scrollTops.get(tabId) ?? 0);
-        // 切页后海报开关滑块也要重定位（页刚挂上时量不到宽）。
-        requestAnimationFrame(() => {
-            positionPosterThumbs();
-        });
     }
-
-    window.addEventListener('resize', () => {
-        positionPosterThumbs();
-    });
 
     const tabBar = document.createElement('nav');
     tabBar.className = 'tab-bar';
@@ -1186,129 +1148,6 @@ function renderFootprintEntry(): HTMLElement {
 // 0.1.82 版式配方（原排布工坊）：平时只露头行与当前配方，点开才见
 // 预设 chips 与每音源的单选行。预设映射：混搭推荐=本地磁带馆+网易云
 // 黑胶+YTM 星卷；其余三档是三源同版式全套。
-function renderLayoutMixSection(): HTMLElement {
-    const section = document.createElement('section');
-    section.className = 'layout-mix';
-
-    const head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'layout-mix-head';
-    const headTitle = document.createElement('span');
-    headTitle.className = 'layout-mix-head-title';
-    headTitle.textContent = '版式配方';
-    const headCurrent = document.createElement('span');
-    headCurrent.className = 'layout-mix-head-current';
-    const headChev = document.createElement('span');
-    headChev.className = 'layout-mix-head-chev';
-    headChev.textContent = '▾';
-    head.append(headTitle, headCurrent, headChev);
-    section.appendChild(head);
-
-    const body = document.createElement('div');
-    body.className = 'layout-mix-body';
-    body.hidden = true;
-    section.appendChild(body);
-
-    const presets: Array<{ id: string; label: string; mix: Record<string, PosterLayoutMixValue> }> = [
-        { id: 'mix-rec', label: '混搭推荐', mix: { local: 'tape', netease: 'vinyl', ytm: 'scroll' } },
-        { id: 'tape-all', label: '磁带馆全套', mix: { local: 'tape', netease: 'tape', ytm: 'tape' } },
-        { id: 'vinyl-night', label: '黑胶之夜', mix: { local: 'vinyl', netease: 'vinyl', ytm: 'vinyl' } },
-        { id: 'scroll-roam', label: '星卷漫游', mix: { local: 'scroll', netease: 'scroll', ytm: 'scroll' } },
-    ];
-    const currentPresetLabel = (): string => {
-        for (const preset of presets) {
-            const match = (['local', 'netease', 'ytm'] as const).every(
-                (key) => (posterLayoutMix[key] ?? 'follow') === preset.mix[key]
-            );
-            if (match) {
-                return preset.label;
-            }
-        }
-        return '自定义混搭';
-    };
-    const presetButtons: HTMLButtonElement[] = [];
-    const refreshPreset = (): void => {
-        const label = currentPresetLabel();
-        headCurrent.textContent = `当前：${label} · 点开换配方`;
-        for (const [index, button] of presetButtons.entries()) {
-            button.classList.toggle('is-active', presets[index]?.label === label);
-        }
-    };
-
-    const presetRow = document.createElement('div');
-    presetRow.className = 'layout-mix-presets';
-    for (const preset of presets) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'layout-mix-preset-btn';
-        button.textContent = preset.label;
-        button.addEventListener('click', () => {
-            for (const key of ['local', 'netease', 'ytm'] as const) {
-                applyPosterLayoutMix(key, preset.mix[key] as PosterLayoutMixValue);
-            }
-            refreshMixRows();
-            refreshPreset();
-        });
-        presetButtons.push(button);
-        presetRow.appendChild(button);
-    }
-    body.appendChild(presetRow);
-
-    const mixRows: Array<{ key: string; buttons: HTMLButtonElement[] }> = [];
-    for (const definition of POSTER_SECTIONS) {
-        const row = document.createElement('div');
-        row.className = 'layout-mix-row';
-        const label = document.createElement('span');
-        label.className = 'layout-mix-label';
-        label.textContent = definition.label;
-        row.appendChild(label);
-
-        const options: Array<{ id: PosterLayoutMixValue; label: string }> = [
-            { id: 'follow', label: '跟随全局' },
-            ...POSTER_LAYOUTS
-        ];
-        const buttons: HTMLButtonElement[] = [];
-        for (const option of options) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'layout-mix-btn';
-            button.textContent = option.label;
-            const current = posterLayoutMix[definition.key] ?? 'follow';
-            button.classList.toggle('is-active', current === option.id);
-            button.addEventListener('click', () => {
-                applyPosterLayoutMix(definition.key, option.id);
-                for (const other of buttons) {
-                    other.classList.toggle('is-active', other === button);
-                }
-                refreshPreset();
-            });
-            buttons.push(button);
-            row.appendChild(button);
-        }
-        mixRows.push({ key: definition.key, buttons });
-        body.appendChild(row);
-    }
-    const refreshMixRows = (): void => {
-        for (const entry of mixRows) {
-            const current = posterLayoutMix[entry.key] ?? 'follow';
-            for (const button of entry.buttons) {
-                const option = POSTER_LAYOUTS.find((layout) => layout.label === button.textContent);
-                const id: PosterLayoutMixValue = button.textContent === '跟随全局'
-                    ? 'follow'
-                    : (option?.id ?? 'follow');
-                button.classList.toggle('is-active', current === id);
-            }
-        }
-    };
-    refreshPreset();
-
-    head.addEventListener('click', () => {
-        body.hidden = !body.hidden;
-        headChev.textContent = body.hidden ? '▾' : '▴';
-    });
-    return section;
-}
-
 function renderLoginArea(): HTMLElement {
     // 0.1.85：听歌钥匙改成一个收起模块（折叠写法同版式配方卡）——平时只露
     // 标题、副标题、一行真实登录状态与箭头，点标题展开后两行登录才在模块
@@ -2644,470 +2483,6 @@ function renderYtmLoginBlock(onState?: (loggedIn: boolean) => void): HTMLElement
         renderLoggedOut();
     }
     return box;
-}
-
-// 海报模块（0.1.42）：每源页只放本源那一组海报，不再三组摊开。
-// 海报模式（海报墙／卡片／3D 架）是全局值，存在 zx_poster_layout_v1，
-// 各页模块共用，任何一页切换都同步到已挂载的全部模块；切换只翻 data-layout，不重渲染。
-// 颜色全部走 :root 变量，以后主题深浅切换只需换一套变量值，这里不用动。
-
-// 0.1.80 海报四版全上（用户拍板“都要”）：旧海报墙/卡片/3D 架撤掉，
-// 换成四版可切换布局，名字按用户要求起好听点，不再是直白的功能名。
-// 磁带馆 = 玻璃磁带架，星卷 = 横向磁带卷轴，黑胶 = 黑胶唱片架，
-// 巨幕 = 杂志大海报。切换仍只翻 data-layout，不重渲染。
-type PosterLayout = 'tape' | 'scroll' | 'vinyl' | 'mag';
-
-const POSTER_LAYOUT_KEY = 'zx_poster_layout_v1';
-
-const POSTER_LAYOUTS: Array<{ id: PosterLayout; label: string }> = [
-    { id: 'tape', label: '磁带馆' },
-    { id: 'scroll', label: '星卷' },
-    { id: 'vinyl', label: '黑胶' },
-    { id: 'mag', label: '巨幕' }
-];
-
-function loadPosterLayout(): PosterLayout {
-    const stored = localStorage.getItem(POSTER_LAYOUT_KEY);
-    return stored === 'scroll' || stored === 'vinyl' || stored === 'mag' ? stored : 'tape';
-}
-
-let currentPosterLayout: PosterLayout = loadPosterLayout();
-const posterModules = new Set<HTMLElement>();
-
-// 0.1.80 排布工坊（我的页单独做）：每个音源的海报排布可以单独选，
-// 混搭着用；没选或选“跟随全局”时，跟海报区顶部的全局开关走。
-// 存 zx_poster_layout_mix_v1，形如 {"local":"vinyl","netease":"follow"}。
-type PosterLayoutMixValue = PosterLayout | 'follow';
-const POSTER_LAYOUT_MIX_KEY = 'zx_poster_layout_mix_v1';
-
-function loadPosterLayoutMix(): Record<string, PosterLayoutMixValue> {
-    try {
-        const parsed = JSON.parse(localStorage.getItem(POSTER_LAYOUT_MIX_KEY) ?? '{}') as Record<
-            string,
-            unknown
-        >;
-        const mix: Record<string, PosterLayoutMixValue> = {};
-        for (const [key, value] of Object.entries(parsed)) {
-            if (value === 'follow' || value === 'tape' || value === 'scroll' || value === 'vinyl' || value === 'mag') {
-                mix[key] = value;
-            }
-        }
-        return mix;
-    } catch {
-        return {};
-    }
-}
-
-let posterLayoutMix: Record<string, PosterLayoutMixValue> = loadPosterLayoutMix();
-
-function resolvePosterLayout(sourceKey: string): PosterLayout {
-    const picked = posterLayoutMix[sourceKey];
-    return picked && picked !== 'follow' ? picked : currentPosterLayout;
-}
-
-function savePosterLayoutMix(): void {
-    localStorage.setItem(POSTER_LAYOUT_MIX_KEY, JSON.stringify(posterLayoutMix));
-}
-
-function applyPosterLayoutMix(sourceKey: string, value: PosterLayoutMixValue): void {
-    posterLayoutMix[sourceKey] = value;
-    savePosterLayoutMix();
-    for (const module of posterModules) {
-        if (module.dataset.sourceKey === sourceKey) {
-            module.dataset.layout = resolvePosterLayout(sourceKey);
-        }
-    }
-}
-
-// 海报三向开关的滑动滑块：每组开关一个，按激活按钮实测位置走；
-// 页隐藏时量不到宽，跳过，等切页回来再定位。
-function positionPosterThumbs(): void {
-    for (const switchEl of document.querySelectorAll('.poster-layout-switch')) {
-        const thumb = switchEl.querySelector('.poster-layout-thumb');
-        const active = switchEl.querySelector('.poster-layout-btn.is-active');
-        if (!(thumb instanceof HTMLElement) || !(active instanceof HTMLElement)) {
-            continue;
-        }
-        if (active.offsetWidth === 0) {
-            continue;
-        }
-        thumb.style.width = `${active.offsetWidth}px`;
-        thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-    }
-}
-
-function renderPosterModule(definition: PosterSectionDefinition): HTMLElement {
-    const module = document.createElement('section');
-    module.className = 'poster-module enter';
-    module.dataset.layout = resolvePosterLayout(definition.key);
-    module.dataset.sourceKey = definition.key;
-    posterModules.add(module);
-
-    const head = document.createElement('div');
-    head.className = 'poster-module-head';
-    const label = document.createElement('h3');
-    label.textContent = definition.label;
-    head.appendChild(label);
-
-    const layoutSwitch = document.createElement('div');
-    layoutSwitch.className = 'poster-layout-switch';
-    // 滑动滑块：垫在按钮下面，位置由 positionPosterThumbs 按激活按钮实测写。
-    const layoutThumb = document.createElement('div');
-    layoutThumb.className = 'poster-layout-thumb';
-    layoutSwitch.appendChild(layoutThumb);
-    for (const layout of POSTER_LAYOUTS) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'poster-layout-btn';
-        button.dataset.layout = layout.id;
-        button.textContent = layout.label;
-        // 0.1.91：开关高亮跟本模块实际版式走（混搭钉住的模块不再谎报全局版式）。
-        button.classList.toggle('is-active', layout.id === resolvePosterLayout(definition.key));
-        button.addEventListener('click', () => {
-            // 0.1.91：模块上的开关只改本模块（写本源混搭），不再只改全局——
-            // 混搭钉住的模块以前点开关只动高亮、画面不动。
-            applyPosterLayoutMix(definition.key, layout.id);
-            for (const other of layoutSwitch.querySelectorAll('.poster-layout-btn')) {
-                other.classList.toggle(
-                    'is-active',
-                    (other as HTMLElement).dataset.layout === layout.id
-                );
-            }
-            requestAnimationFrame(() => {
-                positionPosterThumbs();
-            });
-        });
-        layoutSwitch.appendChild(button);
-    }
-    // 0.1.146：版式开关与刷新钮并成头部右侧动作组。刷新＝作废本路
-    // 海报缓存后重拉（见下方 loadPosters 的 refresh 路径）。
-    const headActions = document.createElement('div');
-    headActions.className = 'poster-module-head-actions';
-    headActions.appendChild(layoutSwitch);
-    const refreshButton = document.createElement('button');
-    refreshButton.type = 'button';
-    refreshButton.className = 'poster-refresh-btn';
-    refreshButton.textContent = '刷新';
-    refreshButton.addEventListener('click', () => {
-        invalidatePosterCache(definition.key);
-        void loadPosters('refresh');
-    });
-    headActions.appendChild(refreshButton);
-    head.appendChild(headActions);
-    module.appendChild(head);
-
-    const playNotice = document.createElement('p');
-    playNotice.className = 'poster-notice';
-    playNotice.hidden = true;
-    module.appendChild(playNotice);
-
-    const grid = document.createElement('div');
-    grid.className = 'poster-grid';
-    module.appendChild(grid);
-
-    // 3D 架形态：同一路数据走共享缓存，与海报墙形态只发一次请求；
-    // 层标题不画，由模块头统一展示。刷新时整体换层（旧层退订清理）。
-    const shelfWrap = document.createElement('div');
-    shelfWrap.className = 'poster-shelf-wrap';
-    let shelfLayer = renderShelfLayer(definition, playNotice, false);
-    shelfWrap.appendChild(shelfLayer);
-    module.appendChild(shelfWrap);
-
-    const notice = document.createElement('p');
-    notice.className = 'poster-notice';
-    notice.textContent = '正在加载…';
-    module.appendChild(notice);
-
-    const cards = new Map<string, HTMLElement>();
-    const postersById = new Map<string, Poster>();
-    const refreshHighlight = (state: PlaybackState): void => {
-        // 简单高亮：当前曲目属于哪张海报，那张海报就高亮，不做复杂状态机。
-        for (const [id, card] of cards) {
-            const poster = postersById.get(id);
-            const playing =
-                state.track !== null &&
-                poster !== undefined &&
-                poster.tracks.some((track) => track.id === state.track?.id);
-            card.classList.toggle('is-playing', playing);
-        }
-    };
-    onTrackChange(refreshHighlight);
-    refreshHighlight(getCurrentState());
-
-    let hasData = false;
-    let loading = false;
-
-    // 一批海报数据落到界面上：海报墙按现行逻辑重建卡片；3D 架整体
-    // 换新层（新层走同一份缓存自加载）。首次加载不换层——层与墙调
-    // 的是同一次 load，层自己会画，没必要刚画好又换一层重画。
-    const applyPosters = (posters: Poster[], replaceShelf: boolean): void => {
-        postersById.clear();
-        cards.clear();
-        grid.replaceChildren();
-        if (posters.length === 0) {
-            hasData = false;
-            notice.hidden = false;
-            notice.textContent = definition.emptyNotice;
-        } else {
-            hasData = true;
-            notice.hidden = true;
-            for (const [index, poster] of posters.entries()) {
-                postersById.set(poster.id, poster);
-                const card = renderPosterCard(poster, playNotice);
-                // 入场 rise 的 stagger：最多前 8 张，后面的不再加延迟。
-                card.style.setProperty('--i', String(Math.min(index, 7)));
-                cards.set(poster.id, card);
-                grid.appendChild(card);
-            }
-        }
-        refreshHighlight(getCurrentState());
-        if (replaceShelf) {
-            const nextLayer = renderShelfLayer(definition, playNotice, false);
-            shelfWrap.replaceChildren(nextLayer);
-            destroyShelfLayer(shelfLayer);
-            shelfLayer = nextLayer;
-        }
-    };
-
-    // 三种入口共用一条加载路：initial 首次、refresh 手动刷新（缓存已
-    // 由按钮作废）、recheck 切页复查发现过期后的静默重拉。
-    // 失败保留口径：已有数据时刷新／复查失败不清空旧海报，手动刷新
-    // 在 notice 报原因、复查全程静默；没有旧数据（首次失败）走原
-    // 路径，notice 直接报原因。
-    const loadPosters = async (mode: 'initial' | 'refresh' | 'recheck'): Promise<void> => {
-        if (loading) {
-            return;
-        }
-        loading = true;
-        if (mode === 'refresh') {
-            refreshButton.disabled = true;
-            refreshButton.textContent = '刷新中…';
-        }
-        if (isOffline() && definition.key !== 'local') {
-            const persisted = loadPersistedPosters(definition.key);
-            if (persisted && persisted.length > 0) {
-                applyPosters(persisted, mode !== 'initial');
-                notice.textContent = '脱机中 · 已显示上次缓存';
-            } else {
-                notice.textContent = '脱机中';
-            }
-            notice.hidden = false;
-            loading = false;
-            if (mode === 'refresh') {
-                refreshButton.disabled = false;
-                refreshButton.textContent = '刷新';
-            }
-            return;
-        }
-        // 冷启动先显上次持久化缓存，再后台刷新（借鉴 NeriPlayer
-        // 歌单详情缓存）；刷新失败保留缓存并提示。
-        if (mode === 'initial') {
-            const persisted = loadPersistedPosters(definition.key);
-            if (persisted && persisted.length > 0) {
-                applyPosters(persisted, false);
-                try {
-                    const fresh = await definition.load();
-                    if (fresh.length > 0) {
-                        applyPosters(fresh, true);
-                    }
-                } catch {
-                    notice.hidden = false;
-                    notice.textContent = '已显示上次缓存';
-                } finally {
-                    loading = false;
-                }
-                return;
-            }
-        }
-        try {
-            const posters = await definition.load();
-            applyPosters(posters, mode !== 'initial');
-        } catch (error) {
-            const reason = friendlyPosterError(definition, error);
-            if (!hasData) {
-                console.warn(`[Poster] ${definition.label} 加载失败：${reason}`);
-                notice.hidden = false;
-                notice.textContent = reason;
-            } else if (mode === 'refresh') {
-                notice.hidden = false;
-                notice.textContent = '已显示上次缓存';
-            }
-            // recheck 失败：旧海报留着，什么都不显示，下次切页再试。
-        } finally {
-            loading = false;
-            if (mode === 'refresh') {
-                refreshButton.disabled = false;
-                refreshButton.textContent = '刷新';
-            }
-        }
-    };
-
-    // 切页复查：definition.key 与 Tab id 同名（local/netease/ytm），
-    // 切回本页时缓存已过期才静默重拉，没过期不发请求。
-    registerTabRecheck(definition.key as HomeTabId, () => {
-        if (isPosterCacheExpired(definition.key)) {
-            void loadPosters('recheck');
-        }
-    });
-    onOfflineChange((offlineNow) => {
-        if (!offlineNow && definition.key !== 'local') {
-            invalidatePosterCache(definition.key);
-            void loadPosters('recheck');
-        }
-    });
-
-    void loadPosters('initial');
-
-    return module;
-}
-
-function renderPosterCard(poster: Poster, playNotice: HTMLElement): HTMLElement {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'poster-card';
-    // 辉光取色：id 哈希色相，与占位渐变同一口径。
-    card.style.setProperty('--hue', String(posterHue(poster.id)));
-
-    const coverWrap = document.createElement('div');
-    coverWrap.className = 'poster-cover-wrap';
-    // 纯色占位在下层：封面缺失或加载失败时露出来，不贴图；
-    // 颜色按海报 id 哈希（Folia 式），每张不同。
-    const placeholder = document.createElement('div');
-    placeholder.className = 'poster-cover-placeholder';
-    placeholder.style.background = posterFallbackBackground(poster.id);
-    coverWrap.appendChild(placeholder);
-    if (poster.coverUrl) {
-        // 特性位（海报墙首张）用的模糊背：同一张图放大模糊垫底，主图方形居中；
-        // 其它形态下 CSS 把它藏起来，不额外发请求（同地址走缓存）。
-        const blur = document.createElement('img');
-        blur.className = 'poster-cover-blur';
-        blur.referrerPolicy = 'no-referrer';
-        blur.src = poster.coverUrl;
-        blur.alt = '';
-        blur.onerror = () => {
-            blur.remove();
-        };
-        coverWrap.appendChild(blur);
-        const cover = document.createElement('img');
-        cover.className = 'poster-cover';
-        cover.referrerPolicy = 'no-referrer';
-        cover.src = poster.coverUrl;
-        cover.alt = '';
-        cover.onerror = () => {
-            cover.remove();
-            blur.remove();
-        };
-        coverWrap.appendChild(cover);
-    }
-    card.appendChild(coverWrap);
-
-    // 标题区：海报墙小卡压在图底渐变上（absolute），特性位与卡片模式
-    // 落在图下底栏里（static），形态切换只靠 CSS，不动 DOM。
-    const overlay = document.createElement('div');
-    overlay.className = 'poster-overlay';
-
-    const text = document.createElement('div');
-    text.className = 'poster-text';
-
-    const title = document.createElement('div');
-    title.className = 'poster-title';
-    title.textContent = poster.title;
-    text.appendChild(title);
-
-    if (poster.subtitle) {
-        const subtitle = document.createElement('div');
-        subtitle.className = 'poster-subtitle';
-        subtitle.textContent = poster.subtitle;
-        text.appendChild(subtitle);
-    }
-
-    const count = document.createElement('span');
-    count.className = 'poster-count';
-    count.textContent = `${poster.tracks.length} 首`;
-    text.appendChild(count);
-
-    overlay.appendChild(text);
-
-    // 卡片模式底栏里的幽灵播放圆（纯视觉，整卡点击即播放；海报墙形态不显示）。
-    const playDot = document.createElement('span');
-    playDot.className = 'poster-play';
-    playDot.textContent = '▶';
-    overlay.appendChild(playDot);
-
-    card.appendChild(overlay);
-
-    // 磁带馆形态的小窗：纯装饰，两轴 + 磁带条，只在磁带馆形态下显示。
-    const tape = document.createElement('div');
-    tape.className = 'poster-tape';
-    tape.setAttribute('aria-hidden', 'true');
-    const reelLeft = document.createElement('span');
-    reelLeft.className = 'poster-reel';
-    const tapeBar = document.createElement('span');
-    tapeBar.className = 'poster-tape-bar';
-    const reelRight = document.createElement('span');
-    reelRight.className = 'poster-reel';
-    tape.append(reelLeft, tapeBar, reelRight);
-    card.appendChild(tape);
-
-    // 第 2 项：网易云榜单转存——海报卡片右上角“存为歌单”，点后调歌单
-    // 详情取全量曲目（海报本身只带前 20 首），再进整组加入歌单 sheet。
-    // 只有网易云榜单海报（id 形如 netease-chart:<歌单 id>）才挂；卡片
-    // 本身就是 <button>，这里用 span 做控件、点按阻止冒泡，免得触发播放。
-    const chartId = poster.id.startsWith('netease-chart:')
-        ? Number(poster.id.slice('netease-chart:'.length))
-        : NaN;
-    if (Number.isFinite(chartId) && chartId > 0) {
-        const save = document.createElement('span');
-        save.className = 'poster-save';
-        save.setAttribute('role', 'button');
-        save.textContent = '存为歌单';
-        let saving = false;
-        save.addEventListener('click', (event) => {
-            event.stopPropagation();
-            event.preventDefault();
-            if (saving) {
-                return;
-            }
-            saving = true;
-            save.classList.add('is-busy');
-            save.textContent = '转存中…';
-            void (async () => {
-                try {
-                    const tracks = await fetchNeteasePlaylistTracks(chartId);
-                    if (tracks.length === 0) {
-                        playNotice.textContent = '这个榜单是空的';
-                        playNotice.hidden = false;
-                        return;
-                    }
-                    playNotice.hidden = true;
-                    openPickPlaylistForTracks(tracks);
-                } catch (error) {
-                    playNotice.textContent =
-                        error instanceof Error ? error.message : '网易云歌单暂时拿不到，请稍后重试';
-                    playNotice.hidden = false;
-                } finally {
-                    saving = false;
-                    save.classList.remove('is-busy');
-                    save.textContent = '存为歌单';
-                }
-            })();
-        });
-        card.appendChild(save);
-    }
-
-    card.addEventListener('click', () => {
-        void (async () => {
-            try {
-                await playQueue(poster.tracks, 0);
-                playNotice.hidden = true;
-            } catch (error) {
-                playNotice.textContent = friendlyPlayError(error);
-                playNotice.hidden = false;
-            }
-        })();
-    });
-
-    return card;
 }
 
 // 音源区（0.1.42）：页头由 Tab 页自己画，这里只出吸顶搜索＋提示＋歌曲行；
@@ -4748,7 +4123,7 @@ function renderMineTileGrid(): HTMLElement {
         return { tile, sub };
     };
 
-    const appearance = makeTile('✦', '外观与主题', '主题衣橱 · 雨窗 · 轻装 · 版式', () => {
+    const appearance = makeTile('✦', '外观与主题', '主题衣橱 · 雨窗 · 轻装', () => {
         openMineSubPage(
             'appearance',
             '外观与主题',
@@ -4756,7 +4131,6 @@ function renderMineTileGrid(): HTMLElement {
                 box.appendChild(renderThemeWardrobe());
                 box.appendChild(renderRainWindow());
                 box.appendChild(renderPerfModeSection());
-                box.appendChild(renderLayoutMixSection());
             },
             refreshDynamicSubs,
         );
@@ -4782,9 +4156,24 @@ function renderMineTileGrid(): HTMLElement {
             '我的歌单',
             (box) => {
                 box.appendChild(renderPlaylistsSection());
+                // 0.1.165：B站发现/歌单/收藏从源页搬来这里。
+                const biliStatus = document.createElement('div');
+                biliStatus.className = 'np-artist';
+                box.appendChild(biliStatus);
+                box.appendChild(renderBilibiliDiscoverySection(biliStatus));
+                box.appendChild(renderBiliPlaylistSection(biliStatus));
+                box.appendChild(renderBiliFavSection());
             },
             refreshDynamicSubs,
         );
+        // B站登录状态变过则刷收藏夹，过期缓存顺带复查（原切页复查）。
+        if (biliSessionDirty && biliFavRefresh) {
+            biliSessionDirty = false;
+            biliFavRefresh();
+        }
+        for (const recheck of tabRecheckCallbacks.get('bilibili') ?? []) {
+            recheck();
+        }
     });
     playlistSub = playlists.sub;
     grid.appendChild(playlists.tile);
@@ -4828,11 +4217,14 @@ function renderMineTileGrid(): HTMLElement {
         update.sub.textContent = updateSubText();
     });
 
-    const tools = makeTile('☰', '工具与数据', '歌词备份 · 旋律手记 · 调查台', () => {
+    const tools = makeTile('☰', '工具与数据', '私藏导入 · 词图写回 · 歌词备份 · 调查台', () => {
         openMineSubPage(
             'tools',
             '工具与数据',
             (box) => {
+                // 0.1.165：私藏与词图写回从本地源页搬来这里。
+                box.appendChild(renderMyImportsSection());
+                box.appendChild(renderWritebackSection());
                 box.appendChild(renderLyricsBackupSection());
                 box.appendChild(renderFootprintEntry());
                 box.appendChild(renderDeveloperSection());
