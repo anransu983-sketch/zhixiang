@@ -32,6 +32,11 @@ import {
     THEMES,
 } from './appearance';
 import { loadVisualToggles, saveVisualToggles } from './visuals';
+import navLocalIcon from './assets/nav/local.png';
+import navNeteaseIcon from './assets/nav/netease.png';
+import navYtmIcon from './assets/nav/ytm.png';
+import navBilibiliIcon from './assets/nav/bilibili.png';
+import navMeIcon from './assets/nav/me.png';
 import { nearestTraditionalColor } from './traditional-colors';
 import { SOURCES } from './sources/index';
 import { BILI_CHART_ZONES, fetchBilibiliChart, fetchBilibiliChapters, fetchBilibiliPlaylistVideos, fetchBilibiliTopCommentSegments, fetchBilibiliVideoDurationSec, fetchBilibiliViewInfo, mergeBiliSegmentSources, parseBiliDescSegments } from './sources/bilibili';
@@ -499,28 +504,46 @@ export function renderHome(): HTMLElement {
             page.appendChild(renderWritebackSection());
         }
 
-        if (tabId === 'netease') {
-            page.appendChild(renderNeteaseDailySection());
-        }
-
-        if (tabId === 'ytm') {
-            page.appendChild(renderYtmDailySection());
-        }
-
         if (tabId === 'bilibili') {
             // 0.1.113：登录框搬去听歌钥匙，B站页只剩发现区＋收藏夹区。
-            // 0.1.123：每日推荐卡片放发现区上方，与网易云／YTM 同形；
-            // B 站推荐不依赖登录（未登录走榜单轮换），故不设登录门。
-            page.appendChild(renderBiliDailySection());
             page.appendChild(renderBilibiliDiscoverySection(status));
             page.appendChild(renderBiliPlaylistSection(status));
             page.appendChild(renderBiliFavSection());
         }
 
+        // 0.1.162：搜索与推荐合并成一个列表——无查询时列表显示该源的
+        // 每日推荐，有查询时同一列表显示搜索结果，歌源由底部 Tab 选择。
+        const daily: DailyConfig | undefined =
+            tabId === 'netease'
+                ? {
+                      title: '今日乐荐',
+                      sub: '根据你的听歌口味，每日更新',
+                      fetchTracks: fetchNeteaseDailySongs,
+                      isLoggedIn: () => loadNeteaseSession() !== null,
+                      loginNotice: '登录网易云后可看今日乐荐'
+                  }
+                : tabId === 'ytm'
+                  ? {
+                        title: '今日星荐',
+                        sub: '根据你的 YTM 收听，每日更新',
+                        fetchTracks: fetchYtmDailyTracks,
+                        isLoggedIn: () => loadYtmSession() !== null,
+                        loginNotice: '登录 YouTube Music 后可看今日星荐'
+                    }
+                  : tabId === 'bilibili'
+                    ? {
+                          title: '每日推荐',
+                          sub: '根据你的收藏与音乐榜单，每日更新',
+                          fetchTracks: fetchBiliDailyTracks,
+                          isLoggedIn: () => true,
+                          loginNotice: ''
+                      }
+                    : undefined;
+
         const { block, search } = renderSourceSection(source, status, (query) => {
             // 有查询时海报区收成细条（只剩标题＋切换行），结果接管页面。
             page.classList.toggle('has-query', query.trim().length > 0);
-        });
+        }, daily);
         page.appendChild(block);
 
         const record: TabPage = { page, search };
@@ -578,18 +601,27 @@ export function renderHome(): HTMLElement {
     const tabIndicator = document.createElement('div');
     tabIndicator.className = 'tab-indicator';
     tabBar.appendChild(tabIndicator);
-    const TAB_DEFS: Array<{ id: HomeTabId; label: string }> = [
-        { id: 'local', label: '本地' },
-        { id: 'netease', label: '网易云' },
-        { id: 'ytm', label: 'YTM' },
-        { id: 'bilibili', label: 'B站' },
-        { id: 'me', label: '我的' }
+    const TAB_DEFS: Array<{ id: HomeTabId; label: string; icon: string }> = [
+        { id: 'local', label: '本地', icon: navLocalIcon },
+        { id: 'netease', label: '网易云', icon: navNeteaseIcon },
+        { id: 'ytm', label: 'YTM', icon: navYtmIcon },
+        { id: 'bilibili', label: 'B站', icon: navBilibiliIcon },
+        { id: 'me', label: '我的', icon: navMeIcon }
     ];
     for (const def of TAB_DEFS) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'tab-btn';
-        button.textContent = def.label;
+        const icon = document.createElement('img');
+        icon.className = 'tab-icon';
+        icon.src = def.icon;
+        icon.alt = '';
+        icon.setAttribute('aria-hidden', 'true');
+        button.appendChild(icon);
+        const label = document.createElement('span');
+        label.className = 'tab-label';
+        label.textContent = def.label;
+        button.appendChild(label);
         button.addEventListener('click', () => {
             // 0.1.85：胶囊导航点按轻震，不支持的设备静默跳过。
             try {
@@ -3050,135 +3082,6 @@ function renderPosterCard(poster: Poster, playNotice: HTMLElement): HTMLElement 
 
 // 音源区（0.1.42）：页头由 Tab 页自己画，这里只出吸顶搜索＋提示＋歌曲行；
 // onQuery 供 Tab 页在有查询时把海报区收成细条。返回搜索框给 Tab 再点回顶时聚焦。
-// 0.1.79 每日推荐：网易云 Tab 海报区下方一段，列表复用搜索结果同款
-// track-row（封面/歌名/歌手/时长，点行即从该首起播）。需登录会话，
-// 未登录只留一句提示不发请求；加载失败也只留提示，不影响海报与搜索。
-// 0.1.81 可折叠 + YTM 通用化：默认只露前 3 首，点“展开全部”才露全 list，
-// 播放全部不受折叠影响（永远播整单）；同一函数供网易云每日推荐与
-// YTM 今日星荐两路复用，只换标题/副标题/取数函数/登录判断。
-// 0.1.82 每日推荐整页（网易云+YTM 同款）：Tab 上只留一张卡片，
-// 点开进独立整页（日期头 + 口味副标题 + 播放全部 + 不折叠的全列表）。
-// 旧 0.1.81 的 Tab 内折叠（前 3 首 + 展开）已废弃，不再用。
-function renderDailySection(
-    titleText: string,
-    subText: string,
-    fetchTracks: () => Promise<Track[]>,
-    isLoggedIn: () => boolean,
-    loginNotice: string
-): HTMLElement {
-    const section = document.createElement('section');
-    section.className = 'daily-section';
-
-    const head = document.createElement('div');
-    head.className = 'daily-head';
-    const heading = document.createElement('h2');
-    heading.textContent = titleText;
-    head.appendChild(heading);
-    const sub = document.createElement('span');
-    sub.className = 'daily-sub';
-    sub.textContent = subText;
-    head.appendChild(sub);
-    section.appendChild(head);
-
-    const playAll = document.createElement('button');
-    playAll.type = 'button';
-    playAll.className = 'login-btn';
-    playAll.textContent = '▶ 播放全部';
-    playAll.disabled = true;
-    section.appendChild(playAll);
-
-    const openPageButton = document.createElement('button');
-    openPageButton.type = 'button';
-    openPageButton.className = 'login-btn';
-    openPageButton.textContent = '打开完整歌单 ›';
-    openPageButton.disabled = true;
-    section.appendChild(openPageButton);
-
-    const notice = document.createElement('p');
-    notice.className = 'source-notice';
-    notice.textContent = '正在加载…';
-    section.appendChild(notice);
-
-    let tracks: Track[] = [];
-    const openDailyPage = (): void => {
-        if (tracks.length === 0) {
-            return;
-        }
-        const now = new Date();
-        const page = document.createElement('div');
-        page.className = 'daily-page';
-        const pageHead = document.createElement('div');
-        pageHead.className = 'daily-page-head';
-        const back = document.createElement('button');
-        back.type = 'button';
-        back.className = 'daily-page-back';
-        back.textContent = '返回';
-        back.addEventListener('click', () => {
-            page.remove();
-        });
-        pageHead.appendChild(back);
-        const pageTitle = document.createElement('h2');
-        pageTitle.textContent = titleText;
-        pageHead.appendChild(pageTitle);
-        page.appendChild(pageHead);
-
-        const date = document.createElement('div');
-        date.className = 'daily-page-date';
-        date.textContent = `${now.getMonth() + 1}月${now.getDate()}日`;
-        page.appendChild(date);
-        const pageSub = document.createElement('p');
-        pageSub.className = 'daily-page-sub';
-        pageSub.textContent = subText;
-        page.appendChild(pageSub);
-        const pagePlayAll = document.createElement('button');
-        pagePlayAll.type = 'button';
-        pagePlayAll.className = 'login-btn';
-        pagePlayAll.textContent = '▶ 播放全部';
-        pagePlayAll.addEventListener('click', () => {
-            void playQueue(tracks, 0);
-        });
-        page.appendChild(pagePlayAll);
-        const pageNotice = document.createElement('p');
-        pageNotice.className = 'source-notice';
-        pageNotice.textContent = `共 ${tracks.length} 首`;
-        page.appendChild(pageNotice);
-        const trackList = document.createElement('ul');
-        trackList.className = 'track-list';
-        page.appendChild(trackList);
-        renderTracks(trackList, tracks, pageNotice);
-        document.body.appendChild(page);
-    };
-    playAll.addEventListener('click', () => {
-        if (tracks.length > 0) {
-            void playQueue(tracks, 0);
-        }
-    });
-    openPageButton.addEventListener('click', openDailyPage);
-    void (async () => {
-        if (!isLoggedIn()) {
-            notice.textContent = loginNotice;
-            return;
-        }
-        try {
-            tracks = await fetchTracks();
-        } catch (error) {
-            notice.textContent = error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
-                ? error.message
-                : '今日推荐暂时拿不到，请稍后再试';
-            return;
-        }
-        if (tracks.length === 0) {
-            notice.textContent = `今天还没有${titleText}`;
-            return;
-        }
-        notice.textContent = `共 ${tracks.length} 首`;
-        playAll.disabled = false;
-        openPageButton.disabled = false;
-    })();
-
-    return section;
-}
-
 // 0.1.87 私藏（原我的导入）：本地页在全量扫描之外另建的分组。用户从扫描结果里勾选
 // 歌曲导进来，分组只显示自己挑的；删除只删芷湘的库记录，文件不动，可重新导入。
 function renderMyImportsSection(): HTMLElement {
@@ -5354,16 +5257,6 @@ function renderLyricsBackupSection(): HTMLElement {
     return section;
 }
 
-function renderNeteaseDailySection(): HTMLElement {
-    return renderDailySection(
-        '今日乐荐',
-        '根据你的听歌口味，每日更新',
-        fetchNeteaseDailySongs,
-        () => loadNeteaseSession() !== null,
-        '登录网易云后可看今日乐荐'
-    );
-}
-
 // 0.1.105 B 站发现页（参考截图：今日推荐＋音乐排行榜四栏）：
 // 今日推荐取全站音乐榜头条（个性化推荐要登录，v1 用榜单头条代替）；
 // 排行榜四栏按栏懒加载、本页内缓存；点行即播整榜（复用 renderTracks）。
@@ -6352,32 +6245,21 @@ function openBiliPlaylistPage(video: Track, status: HTMLElement): void {
     })();
 }
 
-function renderYtmDailySection(): HTMLElement {
-    return renderDailySection(
-        '今日星荐',
-        '根据你的 YTM 收听，每日更新',
-        fetchYtmDailyTracks,
-        () => loadYtmSession() !== null,
-        '登录 YouTube Music 后可看今日星荐'
-    );
-}
-
-// 0.1.123 B 站每日推荐：与今日乐荐／今日星荐同形（卡片＋整页＋播放全部）。
-// 登录后按收藏夹口味推、未登录走音乐榜每日轮换，两路都不设登录门。
-function renderBiliDailySection(): HTMLElement {
-    return renderDailySection(
-        '每日推荐',
-        '根据你的收藏与音乐榜单，每日更新',
-        fetchBiliDailyTracks,
-        () => true,
-        ''
-    );
+// 0.1.162 搜索与推荐合并：同一列表无查询时显示该源每日推荐，
+// 有查询时显示搜索结果；本地源无推荐配置，列表即本地曲库。
+interface DailyConfig {
+    title: string;
+    sub: string;
+    fetchTracks: () => Promise<Track[]>;
+    isLoggedIn: () => boolean;
+    loginNotice: string;
 }
 
 function renderSourceSection(
     source: AudioSource,
     status: HTMLElement,
-    onQuery: (query: string) => void
+    onQuery: (query: string) => void,
+    daily?: DailyConfig
 ): { block: HTMLElement; search: HTMLInputElement } {
     const block = document.createElement('div');
     block.className = 'source-section';
@@ -6442,6 +6324,38 @@ function renderSourceSection(
         }
     });
     block.appendChild(searchWrap);
+
+    // 合并列表头：无查询时是推荐标题，有查询时切成搜索结果；播放全部
+    // 永远播当前列表（推荐或搜索结果）。
+    let listHeadTitle: HTMLElement | undefined;
+    let listHeadSub: HTMLElement | undefined;
+    let listPlayAll: HTMLButtonElement | undefined;
+    if (daily) {
+        const listHead = document.createElement('div');
+        listHead.className = 'daily-head source-list-head';
+        const heading = document.createElement('h2');
+        heading.textContent = daily.title;
+        listHead.appendChild(heading);
+        listHeadTitle = heading;
+        const sub = document.createElement('span');
+        sub.className = 'daily-sub';
+        sub.textContent = daily.sub;
+        listHead.appendChild(sub);
+        listHeadSub = sub;
+        block.appendChild(listHead);
+        const playAll = document.createElement('button');
+        playAll.type = 'button';
+        playAll.className = 'login-btn source-list-playall';
+        playAll.textContent = '▶ 播放全部';
+        playAll.disabled = true;
+        playAll.addEventListener('click', () => {
+            if (loadedTracks.length > 0) {
+                void playQueue(loadedTracks, 0);
+            }
+        });
+        block.appendChild(playAll);
+        listPlayAll = playAll;
+    }
 
     // 本地页歌曲列表默认隐藏（Folia 墙面模式：墙上只放海报，歌曲在海报里和搜索里）；
     // 开关持久化，默认藏；有查询时结果照常出现，不受开关影响。
@@ -6597,6 +6511,76 @@ function renderSourceSection(
 
     let requestToken = 0;
     let lastLinkHandled = '';
+
+    // 合并列表的推荐态：无查询时显示每日推荐（本页内缓存，拉过一次
+    // 就不再重复请求）；登录门与失败口径与原每日推荐卡一致。
+    let dailyTracks: Track[] | null = null;
+    const syncListPlayAll = (): void => {
+        if (listPlayAll) {
+            listPlayAll.disabled = loadedTracks.length === 0;
+        }
+    };
+    const showDaily = async (token: number): Promise<void> => {
+        if (!daily || !listHeadTitle || !listHeadSub) {
+            return;
+        }
+        listHeadTitle.textContent = daily.title;
+        listHeadSub.textContent = daily.sub;
+        const renderDaily = (tracks: Track[]): void => {
+            loadedTracks = tracks;
+            activeQuery = '';
+            hasMore = false;
+            updateMoreButton();
+            renderTracks(trackList, tracks, status);
+            trackList.hidden = false;
+            syncListPlayAll();
+            if (tracks.length === 0) {
+                notice.textContent = `今天还没有${daily.title}`;
+                notice.classList.remove('is-error');
+                notice.hidden = false;
+                emptyIcon.hidden = false;
+                emptyHint.hidden = true;
+            } else {
+                notice.hidden = true;
+                emptyIcon.hidden = true;
+                emptyHint.hidden = true;
+            }
+        };
+        if (!daily.isLoggedIn()) {
+            renderDaily([]);
+            notice.textContent = daily.loginNotice;
+            notice.hidden = false;
+            return;
+        }
+        if (dailyTracks) {
+            renderDaily(dailyTracks);
+            return;
+        }
+        notice.textContent = '正在加载…';
+        notice.classList.remove('is-error');
+        notice.hidden = false;
+        emptyIcon.hidden = true;
+        emptyHint.hidden = true;
+        try {
+            const tracks = await daily.fetchTracks();
+            if (token !== requestToken) {
+                return;
+            }
+            dailyTracks = tracks;
+            renderDaily(tracks);
+        } catch (error) {
+            if (token !== requestToken) {
+                return;
+            }
+            notice.textContent = error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
+                ? error.message
+                : '今日推荐暂时拿不到，请稍后再试';
+            notice.hidden = false;
+            emptyIcon.hidden = false;
+            emptyHint.hidden = true;
+            syncListPlayAll();
+        }
+    };
     const refresh = async (query: string): Promise<void> => {
         const token = ++requestToken;
         if (isOffline() && source.id !== 'local') {
@@ -6606,6 +6590,15 @@ function renderSourceSection(
             emptyIcon.hidden = true;
             emptyHint.hidden = true;
             return;
+        }
+        // 合并列表：无查询时同一列表显示每日推荐，不走搜索。
+        if (daily && query.trim() === '') {
+            await showDaily(token);
+            return;
+        }
+        if (daily && listHeadTitle && listHeadSub) {
+            listHeadTitle.textContent = '搜索结果';
+            listHeadSub.textContent = source.label;
         }
         // 链接识别（借鉴 NeriPlayer）：粘贴链接/分享文案先识别，
         // 成功直接打开曲目/歌单，识别不了回落普通搜索。
@@ -6625,6 +6618,7 @@ function renderSourceSection(
                 if (link.kind === 'tracks') {
                     loadedTracks = link.tracks;
                     updateMoreButton();
+                    syncListPlayAll();
                     renderTracks(trackList, link.tracks, status);
                     notice.textContent = link.label;
                     notice.hidden = false;
@@ -6638,6 +6632,7 @@ function renderSourceSection(
                     if (cached && cached.tracks.length > 0) {
                         loadedTracks = cached.tracks;
                         updateMoreButton();
+                        syncListPlayAll();
                         renderTracks(trackList, cached.tracks, status);
                         notice.textContent = link.label;
                         notice.hidden = false;
@@ -6650,6 +6645,7 @@ function renderSourceSection(
                         savePlaylistCache(link.cacheKey, link.label, fresh);
                         loadedTracks = fresh;
                         updateMoreButton();
+                        syncListPlayAll();
                         renderTracks(trackList, fresh, status);
                         notice.textContent = `${link.label} · 共 ${fresh.length} 首`;
                         notice.hidden = false;
@@ -6708,6 +6704,11 @@ function renderSourceSection(
         hasMore = pageHasMore;
         updateMoreButton();
         renderTracks(trackList, tracks, status);
+        syncListPlayAll();
+        if (daily && listHeadSub) {
+            listHeadSub.textContent =
+                tracks.length > 0 ? `${source.label} · 共 ${tracks.length} 首` : source.label;
+        }
         if (isLocalPage && artistMode !== 'off' && query.trim() === '') {
             renderArtistView();
             return;

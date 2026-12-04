@@ -48,7 +48,7 @@
     --radius-cover: var(--r-poster);
     --radius-input: var(--r-pill);
     --section-gap: 24px;
-    --nav-h: 76px;
+    --nav-h: 88px;
     --np-h: 60px;
     --font-sans: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
         "Source Han Sans SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
@@ -1113,13 +1113,36 @@ body {
 .tab-btn {
     position: relative;
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
     padding: 0;
     border: 0;
     background: transparent;
     color: var(--text-2);
     font: inherit;
-    font-size: 12px;
+    font-size: 11px;
+    line-height: 1.1;
     cursor: pointer;
+}
+
+.tab-icon {
+    width: 26px;
+    height: 26px;
+    object-fit: contain;
+    pointer-events: none;
+    opacity: 0.78;
+}
+
+.tab-btn.is-active .tab-icon {
+    opacity: 1;
+    transform: scale(1.06);
+}
+
+.tab-label {
+    pointer-events: none;
 }
 
 .tab-btn.is-active {
@@ -2333,6 +2356,15 @@ body {
 .daily-sub {
     color: var(--text-3);
     font-size: 13px;
+}
+
+/* 0.1.162 搜索与推荐合并列表头 */
+.source-list-head {
+    margin-top: 14px;
+}
+
+.source-list-playall {
+    margin-top: 8px;
 }
 
 /* 0.1.81 可折叠：播放全部与展开按钮并排，展开前列表只露前 3 首。 */
@@ -4006,7 +4038,7 @@ html[data-fx="lite"] .home .login-area > h2 {
     left: 16px;
     right: 16px;
     bottom: calc(20px + env(safe-area-inset-bottom));
-    height: 56px;
+    height: 68px;
     padding: 6px;
     gap: 0;
     border: 1px solid var(--hairline);
