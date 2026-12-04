@@ -151,7 +151,6 @@ type HomeTabId = 'local' | 'netease' | 'ytm' | 'bilibili' | 'me';
 
 interface TabPage {
     page: HTMLElement;
-    search?: HTMLInputElement;
 }
 
 export function renderHome(): HTMLElement {
@@ -456,6 +455,100 @@ export function renderHome(): HTMLElement {
     const tabButtons = new Map<HomeTabId, HTMLButtonElement>();
     let currentTab: HomeTabId = 'local';
 
+    // 0.1.163 统一搜索推荐块：全 App 只有一个，放在源页上方；顶部
+    // 歌源签选源（与底部 Tab 同步），块内无查询显示该源每日推荐、
+    // 有查询显示搜索结果。各源页自带的搜索推荐已删除。
+    const unifiedBlock = document.createElement('div');
+    unifiedBlock.className = 'unified-search';
+    const unifiedChips = document.createElement('div');
+    unifiedChips.className = 'unified-chips';
+    unifiedBlock.appendChild(unifiedChips);
+    const unifiedBody = document.createElement('div');
+    unifiedBody.className = 'unified-body';
+    unifiedBlock.appendChild(unifiedBody);
+    section.insertBefore(unifiedBlock, pagesWrap);
+
+    const unifiedChipButtons = new Map<HomeTabId, HTMLButtonElement>();
+    const unifiedSections = new Map<HomeTabId, { block: HTMLElement; search: HTMLInputElement }>();
+    const SOURCE_TABS: Array<{ id: HomeTabId; label: string }> = [
+        { id: 'local', label: '本地' },
+        { id: 'netease', label: '网易云' },
+        { id: 'ytm', label: 'YTM' },
+        { id: 'bilibili', label: 'B站' }
+    ];
+    for (const def of SOURCE_TABS) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'unified-chip';
+        chip.textContent = def.label;
+        chip.addEventListener('click', () => {
+            switchTab(def.id);
+        });
+        unifiedChipButtons.set(def.id, chip);
+        unifiedChips.appendChild(chip);
+    }
+
+    function dailyConfigFor(tabId: HomeTabId): DailyConfig | undefined {
+        if (tabId === 'netease') {
+            return {
+                title: '今日乐荐',
+                sub: '根据你的听歌口味，每日更新',
+                fetchTracks: fetchNeteaseDailySongs,
+                isLoggedIn: () => loadNeteaseSession() !== null,
+                loginNotice: '登录网易云后可看今日乐荐'
+            };
+        }
+        if (tabId === 'ytm') {
+            return {
+                title: '今日星荐',
+                sub: '根据你的 YTM 收听，每日更新',
+                fetchTracks: fetchYtmDailyTracks,
+                isLoggedIn: () => loadYtmSession() !== null,
+                loginNotice: '登录 YouTube Music 后可看今日星荐'
+            };
+        }
+        if (tabId === 'bilibili') {
+            return {
+                title: '每日推荐',
+                sub: '根据你的收藏与音乐榜单，每日更新',
+                fetchTracks: fetchBiliDailyTracks,
+                isLoggedIn: () => true,
+                loginNotice: ''
+            };
+        }
+        return undefined;
+    }
+
+    function ensureUnifiedSection(tabId: HomeTabId): void {
+        if (unifiedSections.has(tabId)) {
+            return;
+        }
+        const source = SOURCES.find((item) => item.id === tabId);
+        if (!source) {
+            return;
+        }
+        const created = renderSourceSection(source, status, (query) => {
+            // 有查询时对应源页海报区收成细条，结果接管页面。
+            pages.get(tabId)?.page.classList.toggle('has-query', query.trim().length > 0);
+        }, dailyConfigFor(tabId));
+        unifiedBody.appendChild(created.block);
+        unifiedSections.set(tabId, created);
+    }
+
+    function updateUnified(tabId: HomeTabId): void {
+        unifiedBlock.hidden = tabId === 'me';
+        if (tabId === 'me') {
+            return;
+        }
+        ensureUnifiedSection(tabId);
+        for (const [id, chip] of unifiedChipButtons) {
+            chip.classList.toggle('is-active', id === tabId);
+        }
+        for (const [id, created] of unifiedSections) {
+            created.block.hidden = id !== tabId;
+        }
+    }
+
     function mountPage(tabId: HomeTabId): TabPage {
         if (tabId === 'me') {
             const page = document.createElement('div');
@@ -483,17 +576,10 @@ export function renderHome(): HTMLElement {
         if (!source) {
             throw new Error(`未知 Tab：${tabId}`);
         }
-        // 0.1.104：B 站页 v1 只有搜索，没有海报墙——海报模块改为可选，
-        // 没有 definition 的源直接跳过海报区，只留搜索区。
+        // 0.1.163：源页只剩所选源的榜单与专属区，页头标题去掉——
+        // 统一推荐页顶部的歌源签已经标明当前源，不再各源一页头。
         const page = document.createElement('div');
         page.className = 'tab-page';
-
-        const head = document.createElement('div');
-        head.className = 'tab-page-head';
-        const heading = document.createElement('h2');
-        heading.textContent = source.label;
-        head.appendChild(heading);
-        page.appendChild(head);
 
         if (definition) {
             page.appendChild(renderPosterModule(definition));
@@ -511,42 +597,9 @@ export function renderHome(): HTMLElement {
             page.appendChild(renderBiliFavSection());
         }
 
-        // 0.1.162：搜索与推荐合并成一个列表——无查询时列表显示该源的
-        // 每日推荐，有查询时同一列表显示搜索结果，歌源由底部 Tab 选择。
-        const daily: DailyConfig | undefined =
-            tabId === 'netease'
-                ? {
-                      title: '今日乐荐',
-                      sub: '根据你的听歌口味，每日更新',
-                      fetchTracks: fetchNeteaseDailySongs,
-                      isLoggedIn: () => loadNeteaseSession() !== null,
-                      loginNotice: '登录网易云后可看今日乐荐'
-                  }
-                : tabId === 'ytm'
-                  ? {
-                        title: '今日星荐',
-                        sub: '根据你的 YTM 收听，每日更新',
-                        fetchTracks: fetchYtmDailyTracks,
-                        isLoggedIn: () => loadYtmSession() !== null,
-                        loginNotice: '登录 YouTube Music 后可看今日星荐'
-                    }
-                  : tabId === 'bilibili'
-                    ? {
-                          title: '每日推荐',
-                          sub: '根据你的收藏与音乐榜单，每日更新',
-                          fetchTracks: fetchBiliDailyTracks,
-                          isLoggedIn: () => true,
-                          loginNotice: ''
-                      }
-                    : undefined;
-
-        const { block, search } = renderSourceSection(source, status, (query) => {
-            // 有查询时海报区收成细条（只剩标题＋切换行），结果接管页面。
-            page.classList.toggle('has-query', query.trim().length > 0);
-        }, daily);
-        page.appendChild(block);
-
-        const record: TabPage = { page, search };
+        // 0.1.163：每个源页不再自带搜索推荐，统一搜索推荐块在页外
+        // （见 unifiedBlock），源页只留海报与本源专属区。
+        const record: TabPage = { page };
         pages.set(tabId, record);
         pagesWrap.appendChild(page);
         return record;
@@ -566,6 +619,7 @@ export function renderHome(): HTMLElement {
         for (const [id, button] of tabButtons) {
             button.classList.toggle('is-active', id === tabId);
         }
+        updateUnified(tabId);
         // 0.1.113：听歌钥匙里 B站登录／退出后，切回 B站页时刷一次收藏夹区。
         if (tabId === 'bilibili' && biliSessionDirty && biliFavRefresh) {
             biliSessionDirty = false;
@@ -632,7 +686,7 @@ export function renderHome(): HTMLElement {
             if (def.id === currentTab) {
                 // 再点当前 Tab：回顶并聚焦搜索框（我的页没有搜索框，只回顶）。
                 window.scrollTo({ top: 0, behavior: 'smooth' });
-                pages.get(def.id)?.search?.focus();
+                unifiedSections.get(def.id)?.search.focus();
                 return;
             }
             switchTab(def.id);
