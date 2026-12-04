@@ -5761,89 +5761,17 @@ function renderSourceSection(
     });
     block.appendChild(searchWrap);
 
-    // 合并列表头：无查询时是推荐标题，有查询时切成搜索结果；播放全部
-    // 永远播当前列表（推荐或搜索结果）。
+    // 0.1.168：页面只有一个列表。各源不再有自己的推荐标题、
+    // 播放全部行和本地工具行，切源只换列表里的歌。
     let listHeadTitle: HTMLElement | undefined;
     let listHeadSub: HTMLElement | undefined;
     let listPlayAll: HTMLButtonElement | undefined;
-    if (daily) {
-        const listHead = document.createElement('div');
-        listHead.className = 'daily-head source-list-head';
-        const heading = document.createElement('h2');
-        heading.textContent = daily.title;
-        listHead.appendChild(heading);
-        listHeadTitle = heading;
-        const sub = document.createElement('span');
-        sub.className = 'daily-sub';
-        sub.textContent = daily.sub;
-        listHead.appendChild(sub);
-        listHeadSub = sub;
-        block.appendChild(listHead);
-        const playAll = document.createElement('button');
-        playAll.type = 'button';
-        playAll.className = 'login-btn source-list-playall';
-        playAll.textContent = '▶ 播放全部';
-        playAll.disabled = true;
-        playAll.addEventListener('click', () => {
-            if (loadedTracks.length > 0) {
-                void playQueue(loadedTracks, 0);
-            }
-        });
-        block.appendChild(playAll);
-        listPlayAll = playAll;
-    }
 
-    // 本地页歌曲列表默认隐藏（Folia 墙面模式：墙上只放海报，歌曲在海报里和搜索里）；
-    // 开关持久化，默认藏；有查询时结果照常出现，不受开关影响。
-    const tracksHiddenKey = 'zx_local_tracks_hidden_v1';
     const isLocalPage = source.id === 'local';
-    const tracksHidden = (): boolean => isLocalPage && localStorage.getItem(tracksHiddenKey) !== '0';
+    const tracksHidden = (): boolean => false;
     let toggleButton: HTMLButtonElement | undefined;
     let rescanButton: HTMLButtonElement | undefined;
     let artistButton: HTMLButtonElement | undefined;
-    if (isLocalPage) {
-        const toolbar = document.createElement('div');
-        toolbar.className = 'track-list-toolbar';
-        // 6. 手动重扫：进程内缓存只在首次扫一次，新拷进手机的歌在
-        // App 重启前看不到；点按强制全量重扫并刷新列表，失败保留旧列表。
-        // 点按逻辑挂在 refresh 定义后（要读 refresh/notice），这里只建按钮。
-        rescanButton = document.createElement('button');
-        rescanButton.type = 'button';
-        rescanButton.className = 'track-list-toggle';
-        rescanButton.textContent = '重新扫描';
-        toolbar.appendChild(rescanButton);
-        toggleButton = document.createElement('button');
-        toggleButton.type = 'button';
-        toggleButton.className = 'track-list-toggle';
-        toggleButton.textContent = tracksHidden() ? '显示歌曲' : '隐藏歌曲';
-        toggleButton.addEventListener('click', () => {
-            const next = !tracksHidden();
-            localStorage.setItem(tracksHiddenKey, next ? '1' : '0');
-            toggleButton!.textContent = next ? '显示歌曲' : '隐藏歌曲';
-            // 正在搜的时候先清查询、回默认视图，开关立即生效；否则只翻列表显隐。
-            if (search.value.trim()) {
-                search.value = '';
-                onQuery('');
-                void refresh('');
-            } else {
-                trackList.hidden = next;
-                if (next) {
-                    notice.hidden = true;
-                    emptyIcon.hidden = true;
-                    emptyHint.hidden = true;
-                }
-            }
-        });
-        toolbar.appendChild(toggleButton);
-        // 本地歌手分类（借鉴 NeriPlayer 本地歌手分类）：按主歌手聚合，
-        // 点歌手进其曲目页可播放全部。按钮逻辑挂在 refresh 定义后。
-        artistButton = document.createElement('button');
-        artistButton.type = 'button';
-        artistButton.className = 'track-list-toggle';
-        artistButton.textContent = '歌手';
-        toolbar.appendChild(artistButton);
-        block.appendChild(toolbar);
-    }
 
     const notice = document.createElement('p');
     notice.className = 'source-notice';
