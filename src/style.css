@@ -624,6 +624,30 @@ body {
     margin: 0;
 }
 
+/* 0.1.166 推荐页歌源签：底栏只剩推荐/我的，歌源在这里选 */
+.unified-chips {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.unified-chip {
+    padding: 6px 14px;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    background: var(--surface-1);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.unified-chip.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
 .tab-bar {
     position: fixed;
     left: 0;
