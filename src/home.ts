@@ -455,38 +455,17 @@ export function renderHome(): HTMLElement {
     const tabButtons = new Map<HomeTabId, HTMLButtonElement>();
     let currentTab: HomeTabId = 'local';
 
-    // 0.1.163 统一搜索推荐块：全 App 只有一个，放在源页上方；顶部
-    // 歌源签选源（与底部 Tab 同步），块内无查询显示该源每日推荐、
-    // 有查询显示搜索结果。各源页自带的搜索推荐已删除。
+    // 0.1.163 统一搜索推荐块：全 App 只有一个，放在源页上方；歌源
+    // 只由底部 Tab 选择（0.1.164 删顶部歌源签，与底栏重复），块内
+    // 无查询显示该源每日推荐、有查询显示搜索结果。
     const unifiedBlock = document.createElement('div');
     unifiedBlock.className = 'unified-search';
-    const unifiedChips = document.createElement('div');
-    unifiedChips.className = 'unified-chips';
-    unifiedBlock.appendChild(unifiedChips);
     const unifiedBody = document.createElement('div');
     unifiedBody.className = 'unified-body';
     unifiedBlock.appendChild(unifiedBody);
     section.insertBefore(unifiedBlock, pagesWrap);
 
-    const unifiedChipButtons = new Map<HomeTabId, HTMLButtonElement>();
     const unifiedSections = new Map<HomeTabId, { block: HTMLElement; search: HTMLInputElement }>();
-    const SOURCE_TABS: Array<{ id: HomeTabId; label: string }> = [
-        { id: 'local', label: '本地' },
-        { id: 'netease', label: '网易云' },
-        { id: 'ytm', label: 'YTM' },
-        { id: 'bilibili', label: 'B站' }
-    ];
-    for (const def of SOURCE_TABS) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'unified-chip';
-        chip.textContent = def.label;
-        chip.addEventListener('click', () => {
-            switchTab(def.id);
-        });
-        unifiedChipButtons.set(def.id, chip);
-        unifiedChips.appendChild(chip);
-    }
 
     function dailyConfigFor(tabId: HomeTabId): DailyConfig | undefined {
         if (tabId === 'netease') {
@@ -541,9 +520,6 @@ export function renderHome(): HTMLElement {
             return;
         }
         ensureUnifiedSection(tabId);
-        for (const [id, chip] of unifiedChipButtons) {
-            chip.classList.toggle('is-active', id === tabId);
-        }
         for (const [id, created] of unifiedSections) {
             created.block.hidden = id !== tabId;
         }
