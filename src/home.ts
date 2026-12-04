@@ -5959,7 +5959,7 @@ function renderSourceSection(
             trackList.hidden = false;
             dailyExpanded = false;
             trackList.classList.toggle('daily-collapsed', tracks.length > 3);
-            dailyTitle.textContent = daily.title;
+            dailyTitle.textContent = '每日推荐';
             dailyToggle.textContent = `展开全部 ${tracks.length} 首 ▼`;
             dailyToggle.hidden = tracks.length <= 3;
             dailyBar.hidden = tracks.length === 0;
