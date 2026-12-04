@@ -4613,6 +4613,25 @@ body.perf-mode * {
     opacity: 0.3;
     cursor: default;
 }
+/* 网易云播放记录同步开关行：文字吃满剩余宽，开关贴右。 */
+.netease-sync-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 2px 2px;
+}
+.netease-sync-text {
+    flex: 1;
+    min-width: 0;
+}
+.netease-sync-text b {
+    font-size: 15px;
+}
+.netease-sync-text p {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--text-3);
+}
 /* 听歌排行名次：行首固定宽序号，前三名加粗标出。 */
 .rank-num {
     flex: none;

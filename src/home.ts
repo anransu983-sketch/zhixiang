@@ -62,6 +62,7 @@ import { tryRecognizeLink } from './link-recognize';
 import { initOfflineTracking, isOffline, onOfflineChange } from './offline';
 import { loadPlaylistCache, savePlaylistCache } from './playlist-cache';
 import { fetchNeteaseListeningRank, type NeteaseRankRange } from './sources/netease-rank';
+import { loadNeteaseScrobbleEnabled, setNeteaseScrobbleEnabled } from './sources/netease-scrobble';
 import { fetchYtmDailyTracks, probeYtmHome } from './sources/ytm';
 import {
     checkQr,
@@ -4641,6 +4642,34 @@ function renderNeteaseRankSection(): HTMLElement {
     refreshButton.textContent = '刷新';
     rangeRow.append(weekButton, allButton, refreshButton);
     section.appendChild(rangeRow);
+
+    const syncRow = document.createElement('div');
+    syncRow.className = 'netease-sync-row';
+    const syncText = document.createElement('span');
+    syncText.className = 'netease-sync-text';
+    const syncName = document.createElement('b');
+    syncName.textContent = '同步播放记录到网易云';
+    const syncDesc = document.createElement('p');
+    syncDesc.textContent = '听满 30 秒后同步到网易云的最近播放与听歌排行；关掉后只记本机足迹';
+    syncText.append(syncName, syncDesc);
+    syncRow.appendChild(syncText);
+    const syncToggle = document.createElement('button');
+    syncToggle.type = 'button';
+    syncToggle.className = 'zx-switch';
+    syncToggle.setAttribute('role', 'switch');
+    syncToggle.setAttribute('aria-label', '同步播放记录到网易云');
+    const refreshSyncToggle = (): void => {
+        const on = loadNeteaseScrobbleEnabled();
+        syncToggle.classList.toggle('on', on);
+        syncToggle.setAttribute('aria-checked', String(on));
+    };
+    syncToggle.addEventListener('click', () => {
+        setNeteaseScrobbleEnabled(!loadNeteaseScrobbleEnabled());
+        refreshSyncToggle();
+    });
+    syncRow.appendChild(syncToggle);
+    section.appendChild(syncRow);
+    refreshSyncToggle();
 
     const notice = document.createElement('p');
     notice.className = 'source-notice';

@@ -7,6 +7,7 @@ import { renderHome } from './home';
 import { initLogger } from './logger';
 import { initMediaSession } from './native/media-session';
 import { initPlaybackHistory } from './playback-history';
+import { initNeteaseScrobbleTracker } from './playback-scrobble';
 
 // 日志拦截要在所有模块输出之前装好，首页底部的开发者区靠它展示与复制。
 initLogger();
@@ -30,6 +31,9 @@ initMediaSession();
 
 // 足迹记录同款入口：只订阅 onTrackChange，不动播放逻辑。
 initPlaybackHistory();
+
+// 网易云播放记录同步：听满 30 秒的网易云歌曲同步回账号记录。
+initNeteaseScrobbleTracker();
 
 // 外观偏好要在首屏渲染前应用，否则我的页会先闪默认色再跳主题。
 applyStoredTheme();

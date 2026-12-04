@@ -377,6 +377,11 @@ export function getEapiIdentityHash(): string {
     return shortHash(`${state.deviceId}|${state.nuid}|16.2`);
 }
 
+/** 稳定设备标识（播放记录同步的桌面端 header 用，与扫码同一台设备）。 */
+export function getEapiDeviceId(): string {
+    return loadDeviceState().deviceId;
+}
+
 /** 取码前设备是否已暖（NMTID 在不在）：只认有无，不返回值。 */
 export function hasEapiNmtid(): boolean {
     return loadDeviceState().nmtid !== '';
