@@ -656,7 +656,8 @@ body {
     padding: 6px;
     border: 1px solid var(--hairline);
     border-radius: 14px;
-    background: var(--surface-1);
+    background: #fff7fa;
+    box-shadow: 0 14px 34px rgba(120, 40, 70, 0.28);
 }
 
 .source-picker-menu[hidden] {
@@ -668,7 +669,7 @@ body {
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: var(--text-2);
+    color: #6b2a3d;
     font: inherit;
     font-size: 13px;
     text-align: left;
@@ -2860,7 +2861,7 @@ button {
 
 /* 吸顶搜索：上一轮的毛玻璃底按 Claude 第八轮改回实色（backdrop blur 全屏重绘贵）。 */
 .source-search-wrap {
-    background: rgba(9, 9, 11, 0.94);
+    background: transparent;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
 }
@@ -3194,8 +3195,10 @@ button {
    小面积用 blur 20px，不触发大面积玻璃的重绘问题；迷你栏 bottom 已由 --nav-h
    抬高 20px，胶囊悬在迷你栏下方，不遮挡。 */
 .tab-bar {
-    left: 16px;
-    right: 16px;
+    left: 50%;
+    right: auto;
+    width: 248px;
+    transform: translateX(-50%);
     bottom: calc(20px + env(safe-area-inset-bottom));
     height: 68px;
     padding: 6px;
