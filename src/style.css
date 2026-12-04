@@ -624,6 +624,57 @@ body {
     margin: 0;
 }
 
+/* 0.1.170 歌源下拉选：底栏不再放歌源按钮 */
+.source-picker-row {
+    position: relative;
+    display: flex;
+    margin-bottom: 10px;
+}
+
+.source-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    background: var(--surface-1);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.source-picker-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    min-width: 120px;
+    padding: 6px;
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    background: var(--surface-1);
+}
+
+.source-picker-menu[hidden] {
+    display: none;
+}
+
+.source-picker-item {
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
 /* 0.1.167 我的入口：底栏只选源，我的挪到列表页右上角 */
 .me-entry {
     display: flex;

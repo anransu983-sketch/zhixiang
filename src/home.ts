@@ -446,8 +446,9 @@ export function renderHome(): HTMLElement {
     // ---- 底部四 Tab 脚手架 ----
     const pages = new Map<HomeTabId, TabPage>();
     const scrollTops = new Map<HomeTabId, number>();
-    const tabButtons = new Map<HomeTabId, HTMLButtonElement>();
+    const tabButtons = new Map<string, HTMLButtonElement>();
     let currentTab: HomeTabId = 'local';
+    let lastSource: HomeTabId = 'local';
 
     // 0.1.163 统一搜索推荐块：全 App 只有一个，放在源页上方；歌源
     // 只由底部 Tab 选择（0.1.164 删顶部歌源签，与底栏重复），块内
@@ -463,21 +464,42 @@ export function renderHome(): HTMLElement {
     // 各藏一份轮流显示；底栏只负责选源。
     let unifiedCurrent: { sourceId: HomeTabId; search: HTMLInputElement } | null = null;
 
-    const meEntry = document.createElement('button');
-    meEntry.type = 'button';
-    meEntry.className = 'me-entry';
-    const meEntryIcon = document.createElement('img');
-    meEntryIcon.className = 'me-entry-icon';
-    meEntryIcon.src = navMeIcon;
-    meEntryIcon.alt = '';
-    meEntryIcon.setAttribute('aria-hidden', 'true');
-    const meEntryLabel = document.createElement('span');
-    meEntryLabel.textContent = '我的';
-    meEntry.append(meEntryIcon, meEntryLabel);
-    meEntry.addEventListener('click', () => {
-        switchTab('me');
+    // 0.1.170：底栏不再放歌源按钮（那看起来就是独立页面）。
+    // 歌源用页面顶部的下拉选，底栏只留「推荐 / 我的」。
+    const pickerRow = document.createElement('div');
+    pickerRow.className = 'source-picker-row';
+    const pickerButton = document.createElement('button');
+    pickerButton.type = 'button';
+    pickerButton.className = 'source-picker';
+    const pickerLabel = document.createElement('span');
+    pickerLabel.textContent = '本地';
+    const pickerCaret = document.createElement('span');
+    pickerCaret.textContent = '▾';
+    pickerButton.append(pickerLabel, pickerCaret);
+    const pickerMenu = document.createElement('div');
+    pickerMenu.className = 'source-picker-menu';
+    pickerMenu.hidden = true;
+    for (const source of SOURCES) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'source-picker-item';
+        item.textContent = source.label;
+        item.addEventListener('click', () => {
+            pickerMenu.hidden = true;
+            const savedQuery = unifiedCurrent?.search.value ?? '';
+            switchTab(source.id as HomeTabId);
+            if (savedQuery && unifiedCurrent) {
+                unifiedCurrent.search.value = savedQuery;
+                unifiedCurrent.search.dispatchEvent(new Event('input'));
+            }
+        });
+        pickerMenu.appendChild(item);
+    }
+    pickerButton.addEventListener('click', () => {
+        pickerMenu.hidden = !pickerMenu.hidden;
     });
-    unifiedBlock.insertBefore(meEntry, unifiedBody);
+    pickerRow.append(pickerButton, pickerMenu);
+    unifiedBlock.insertBefore(pickerRow, unifiedBody);
 
     function dailyConfigFor(tabId: HomeTabId): DailyConfig | undefined {
         if (tabId === 'netease') {
@@ -577,8 +599,15 @@ export function renderHome(): HTMLElement {
         for (const [id, other] of pages) {
             other.page.hidden = id !== tabId;
         }
+        if (tabId !== 'me') {
+            lastSource = tabId;
+            const picked = SOURCES.find((item) => item.id === tabId);
+            if (picked) {
+                pickerLabel.textContent = picked.label;
+            }
+        }
         for (const [id, button] of tabButtons) {
-            button.classList.toggle('is-active', id === tabId);
+            button.classList.toggle('is-active', id === 'me' ? tabId === 'me' : tabId !== 'me');
         }
         updateUnified(tabId);
         // 0.1.113：听歌钥匙里 B站登录／退出后，切回 B站页时刷一次收藏夹区。
@@ -595,7 +624,7 @@ export function renderHome(): HTMLElement {
             }
         }
         // 滑动指示条：按激活按钮实测位置走，不用 25% 估算（padding/gap 会偏）。
-        const activeButton = tabButtons.get(tabId);
+        const activeButton = tabButtons.get(tabId === 'me' ? 'me' : 'home');
         if (activeButton && tabIndicator) {
             tabIndicator.style.width = `${activeButton.offsetWidth}px`;
             tabIndicator.style.transform = `translateX(${activeButton.offsetLeft}px)`;
@@ -608,11 +637,9 @@ export function renderHome(): HTMLElement {
     const tabIndicator = document.createElement('div');
     tabIndicator.className = 'tab-indicator';
     tabBar.appendChild(tabIndicator);
-    const TAB_DEFS: Array<{ id: HomeTabId; label: string; icon: string }> = [
-        { id: 'local', label: '本地', icon: navLocalIcon },
-        { id: 'netease', label: '网易云', icon: navNeteaseIcon },
-        { id: 'ytm', label: 'YTM', icon: navYtmIcon },
-        { id: 'bilibili', label: 'B站', icon: navBilibiliIcon }
+    const TAB_DEFS: Array<{ id: string; label: string; icon: string }> = [
+        { id: 'home', label: '推荐', icon: navLocalIcon },
+        { id: 'me', label: '我的', icon: navMeIcon }
     ];
     for (const def of TAB_DEFS) {
         const button = document.createElement('button');
@@ -635,13 +662,20 @@ export function renderHome(): HTMLElement {
             } catch {
                 // 忽略震动不可用。
             }
-            if (def.id === currentTab) {
-                // 再点当前 Tab：回顶并聚焦搜索框（我的页没有搜索框，只回顶）。
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-                unifiedCurrent?.search.focus();
+            if (def.id === 'home') {
+                if (currentTab === 'me') {
+                    switchTab(lastSource);
+                } else {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                    unifiedCurrent?.search.focus();
+                }
                 return;
             }
-            switchTab(def.id);
+            if (currentTab !== 'me') {
+                switchTab('me');
+            } else {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
         });
         tabButtons.set(def.id, button);
         tabBar.appendChild(button);
