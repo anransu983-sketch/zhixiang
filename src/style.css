@@ -4294,3 +4294,12 @@ body.perf-mode * {
 .bili-featured-play {
     flex: none;
 }
+
+/* 0.1.174 修我的页与推荐同屏（flex 覆盖 hidden）与卡片拉高 */
+.unified-search[hidden] {
+    display: none;
+}
+
+.unified-body .source-section .track-list {
+    align-content: start;
+}
