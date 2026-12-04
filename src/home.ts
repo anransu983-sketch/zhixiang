@@ -5885,11 +5885,9 @@ function renderSourceSection(
         }
     };
     const showDaily = async (token: number): Promise<void> => {
-        if (!daily || !listHeadTitle || !listHeadSub) {
+        if (!daily) {
             return;
         }
-        listHeadTitle.textContent = daily.title;
-        listHeadSub.textContent = daily.sub;
         const renderDaily = (tracks: Track[]): void => {
             loadedTracks = tracks;
             activeQuery = '';
