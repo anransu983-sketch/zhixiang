@@ -457,12 +457,25 @@ export function renderHome(): HTMLElement {
     unifiedBlock.className = 'unified-search';
     const unifiedBody = document.createElement('div');
     unifiedBody.className = 'unified-body';
+    // 0.1.177：全页只有一个搜索框，切源共用，不给每个源单独加搜索。
+    const sharedSearchWrap = document.createElement('div');
+    sharedSearchWrap.className = 'source-search-wrap';
+    const sharedSearch = document.createElement('input');
+    sharedSearch.type = 'search';
+    sharedSearch.placeholder = '搜索歌曲、歌手或专辑';
+    sharedSearch.className = 'source-search';
+    sharedSearchWrap.appendChild(sharedSearch);
+    const sharedSearchIcon = document.createElement('span');
+    sharedSearchIcon.className = 'source-search-icon';
+    sharedSearchIcon.textContent = '⌕';
+    sharedSearchWrap.appendChild(sharedSearchIcon);
+    unifiedBlock.appendChild(sharedSearchWrap);
     unifiedBlock.appendChild(unifiedBody);
     section.insertBefore(unifiedBlock, pagesWrap);
 
     // 0.1.167：页面只有一个列表。切源时整表重建，不再四份列表
     // 各藏一份轮流显示；底栏只负责选源。
-    let unifiedCurrent: { sourceId: HomeTabId; search: HTMLInputElement } | null = null;
+    let unifiedCurrent: { sourceId: HomeTabId; search: HTMLInputElement; controller: AbortController } | null = null;
 
     // 0.1.170：底栏不再放歌源按钮（那看起来就是独立页面）。
     // 歌源用页面顶部的下拉选，底栏只留「推荐 / 我的」。
@@ -486,12 +499,7 @@ export function renderHome(): HTMLElement {
         item.textContent = source.label;
         item.addEventListener('click', () => {
             pickerMenu.hidden = true;
-            const savedQuery = unifiedCurrent?.search.value ?? '';
             switchTab(source.id as HomeTabId);
-            if (savedQuery && unifiedCurrent) {
-                unifiedCurrent.search.value = savedQuery;
-                unifiedCurrent.search.dispatchEvent(new Event('input'));
-            }
         });
         pickerMenu.appendChild(item);
     }
@@ -540,11 +548,13 @@ export function renderHome(): HTMLElement {
         if (!source) {
             return;
         }
+        unifiedCurrent?.controller.abort();
+        const controller = new AbortController();
         const created = renderSourceSection(source, status, () => {
             // 列表即页面，有查询时同一列表换成搜索结果。
-        }, dailyConfigFor(tabId));
+        }, dailyConfigFor(tabId), { wrap: sharedSearchWrap, input: sharedSearch, signal: controller.signal });
         unifiedBody.replaceChildren(created.block);
-        unifiedCurrent = { sourceId: tabId, search: created.search };
+        unifiedCurrent = { sourceId: tabId, search: created.search, controller };
     }
 
     function updateUnified(tabId: HomeTabId): void {
@@ -5729,22 +5739,29 @@ function renderSourceSection(
     source: AudioSource,
     status: HTMLElement,
     onQuery: (query: string) => void,
-    daily?: DailyConfig
+    daily?: DailyConfig,
+    shared?: { wrap: HTMLElement; input: HTMLInputElement; signal: AbortSignal }
 ): { block: HTMLElement; search: HTMLInputElement } {
     const block = document.createElement('div');
     block.className = 'source-section';
 
-    const searchWrap = document.createElement('div');
-    searchWrap.className = 'source-search-wrap';
-    const search = document.createElement('input');
-    search.type = 'search';
-    search.placeholder = '搜索歌曲、歌手或专辑';
-    search.className = 'source-search';
-    searchWrap.appendChild(search);
-    const searchIcon = document.createElement('span');
-    searchIcon.className = 'source-search-icon';
-    searchIcon.textContent = '⌕';
-    searchWrap.appendChild(searchIcon);
+    const searchWrap = shared ? shared.wrap : document.createElement('div');
+    if (!shared) {
+        searchWrap.className = 'source-search-wrap';
+    }
+    const search = shared ? shared.input : document.createElement('input');
+    if (!shared) {
+        search.type = 'search';
+        search.placeholder = '搜索歌曲、歌手或专辑';
+        search.className = 'source-search';
+        searchWrap.appendChild(search);
+        const searchIcon = document.createElement('span');
+        searchIcon.className = 'source-search-icon';
+        searchIcon.textContent = '⌕';
+        searchWrap.appendChild(searchIcon);
+    } else {
+        searchWrap.querySelector('.search-history')?.remove();
+    }
     // 搜索历史下拉：聚焦时按当前输入过滤展示，点选即重搜；
     // mousedown 里直接应用（先于 blur 触发，不会被失焦隐藏抢掉）。
     const historyBox = document.createElement('div');
@@ -5778,7 +5795,7 @@ function renderSourceSection(
         }
         historyBox.hidden = false;
     };
-    search.addEventListener('focus', renderHistory);
+    search.addEventListener('focus', renderHistory, shared ? { signal: shared.signal } : undefined);
     search.addEventListener('blur', () => {
         window.setTimeout(() => {
             historyBox.hidden = true;
@@ -5786,14 +5803,16 @@ function renderSourceSection(
                 recordSearchHistory(source.id, search.value);
             }
         }, 120);
-    });
+    }, shared ? { signal: shared.signal } : undefined);
     search.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && search.value.trim()) {
             recordSearchHistory(source.id, search.value);
             historyBox.hidden = true;
         }
-    });
-    block.appendChild(searchWrap);
+    }, shared ? { signal: shared.signal } : undefined);
+    if (!shared) {
+        block.appendChild(searchWrap);
+    }
 
     // 0.1.168：页面只有一个列表。各源不再有自己的推荐标题、
     // 播放全部行和本地工具行，切源只换列表里的歌。
@@ -6293,7 +6312,7 @@ function renderSourceSection(
         onQuery(search.value);
         void refresh(search.value);
         renderHistory();
-    });
+    }, shared ? { signal: shared.signal } : undefined);
     // 6. 手动重扫点按：rescan 已把新缓存写好（失败时缓存不动），
     // refresh 只读缓存、不重复扫；失败时列表仍是旧缓存，只补一句提示。
     if (isLocalPage && rescanButton) {
@@ -6326,7 +6345,7 @@ function renderSourceSection(
             })();
         });
     }
-    void refresh('');
+    void refresh(search.value);
 
     return { block, search };
 }
