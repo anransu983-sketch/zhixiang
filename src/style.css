@@ -624,6 +624,33 @@ body {
     margin: 0;
 }
 
+/* 0.1.172 列表限定在搜索框与迷你栏之间滚动，不再整页滑到底 */
+.unified-search {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 24px - env(safe-area-inset-top) - var(--nav-h) - var(--np-h) - 48px - env(safe-area-inset-bottom));
+}
+
+.unified-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.unified-body .source-section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.unified-body .source-section .track-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 4px;
+}
+
 /* 0.1.170 歌源下拉选：底栏不再放歌源按钮 */
 .source-picker-row {
     position: relative;
