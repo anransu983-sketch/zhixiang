@@ -27,6 +27,9 @@ import {
 } from './appearance';
 import { loadVisualToggles, saveVisualToggles } from './visuals';
 import navLocalIcon from './assets/nav/local.png';
+import navNeteaseIcon from './assets/nav/netease.png';
+import navYtmIcon from './assets/nav/ytm.png';
+import navBilibiliIcon from './assets/nav/bilibili.png';
 import navMeIcon from './assets/nav/me.png';
 import { nearestTraditionalColor } from './traditional-colors';
 import { SOURCES } from './sources/index';
@@ -138,8 +141,7 @@ function qrFailureReason(error: unknown): string {
 // DOM 常驻、按 Tab 存 window.scrollY 恢复；上次 Tab 存在 localStorage。
 // 迷你播放条全局常驻，不跟 Tab 走，位置在 Tab 栏上方（CSS 里算）。
 
-type HomeTabId = 'home' | 'me';
-type SourceTabId = 'local' | 'netease' | 'ytm' | 'bilibili';
+type HomeTabId = 'local' | 'netease' | 'ytm' | 'bilibili' | 'me';
 
 interface TabPage {
     page: HTMLElement;
@@ -445,48 +447,39 @@ export function renderHome(): HTMLElement {
     const pages = new Map<HomeTabId, TabPage>();
     const scrollTops = new Map<HomeTabId, number>();
     const tabButtons = new Map<HomeTabId, HTMLButtonElement>();
-    let currentTab: HomeTabId = 'home';
-    // 0.1.166：底栏只有推荐/我的两格，歌源在推荐页顶部签里选；
-    // 四个源不再各占一格底栏（上一版底栏选源看着还是四页）。
-    let selectedSource: SourceTabId = 'netease';
+    let currentTab: HomeTabId = 'local';
 
+    // 0.1.163 统一搜索推荐块：全 App 只有一个，放在源页上方；歌源
+    // 只由底部 Tab 选择（0.1.164 删顶部歌源签，与底栏重复），块内
+    // 无查询显示该源每日推荐、有查询显示搜索结果。
     const unifiedBlock = document.createElement('div');
     unifiedBlock.className = 'unified-search';
-    const unifiedChips = document.createElement('div');
-    unifiedChips.className = 'unified-chips';
-    unifiedBlock.appendChild(unifiedChips);
     const unifiedBody = document.createElement('div');
     unifiedBody.className = 'unified-body';
     unifiedBlock.appendChild(unifiedBody);
     section.insertBefore(unifiedBlock, pagesWrap);
 
-    const unifiedChipButtons = new Map<SourceTabId, HTMLButtonElement>();
-    const unifiedSections = new Map<SourceTabId, { block: HTMLElement; search: HTMLInputElement }>();
-    const SOURCE_TABS: Array<{ id: SourceTabId; label: string }> = [
-        { id: 'local', label: '本地' },
-        { id: 'netease', label: '网易云' },
-        { id: 'ytm', label: 'YTM' },
-        { id: 'bilibili', label: 'B站' }
-    ];
-    for (const def of SOURCE_TABS) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'unified-chip';
-        chip.textContent = def.label;
-        chip.addEventListener('click', () => {
-            selectSource(def.id);
-        });
-        unifiedChipButtons.set(def.id, chip);
-        unifiedChips.appendChild(chip);
-    }
+    // 0.1.167：页面只有一个列表。切源时整表重建，不再四份列表
+    // 各藏一份轮流显示；底栏只负责选源。
+    let unifiedCurrent: { sourceId: HomeTabId; search: HTMLInputElement } | null = null;
 
-    function selectSource(sourceId: SourceTabId): void {
-        selectedSource = sourceId;
-        localStorage.setItem('zx_home_source_v1', sourceId);
-        updateUnified();
-    }
+    const meEntry = document.createElement('button');
+    meEntry.type = 'button';
+    meEntry.className = 'me-entry';
+    const meEntryIcon = document.createElement('img');
+    meEntryIcon.className = 'me-entry-icon';
+    meEntryIcon.src = navMeIcon;
+    meEntryIcon.alt = '';
+    meEntryIcon.setAttribute('aria-hidden', 'true');
+    const meEntryLabel = document.createElement('span');
+    meEntryLabel.textContent = '我的';
+    meEntry.append(meEntryIcon, meEntryLabel);
+    meEntry.addEventListener('click', () => {
+        switchTab('me');
+    });
+    unifiedBlock.insertBefore(meEntry, unifiedBody);
 
-    function dailyConfigFor(tabId: SourceTabId): DailyConfig | undefined {
+    function dailyConfigFor(tabId: HomeTabId): DailyConfig | undefined {
         if (tabId === 'netease') {
             return {
                 title: '今日乐荐',
@@ -517,8 +510,8 @@ export function renderHome(): HTMLElement {
         return undefined;
     }
 
-    function ensureUnifiedSection(tabId: SourceTabId): void {
-        if (unifiedSections.has(tabId)) {
+    function ensureUnifiedSection(tabId: HomeTabId): void {
+        if (unifiedCurrent?.sourceId === tabId) {
             return;
         }
         const source = SOURCES.find((item) => item.id === tabId);
@@ -526,24 +519,18 @@ export function renderHome(): HTMLElement {
             return;
         }
         const created = renderSourceSection(source, status, () => {
-            // 0.1.165：源页已删，有查询不再收海报区，列表即页面。
+            // 列表即页面，有查询时同一列表换成搜索结果。
         }, dailyConfigFor(tabId));
-        unifiedBody.appendChild(created.block);
-        unifiedSections.set(tabId, created);
+        unifiedBody.replaceChildren(created.block);
+        unifiedCurrent = { sourceId: tabId, search: created.search };
     }
 
-    function updateUnified(): void {
-        unifiedBlock.hidden = currentTab === 'me';
-        if (currentTab === 'me') {
+    function updateUnified(tabId: HomeTabId): void {
+        unifiedBlock.hidden = tabId === 'me';
+        if (tabId === 'me') {
             return;
         }
-        ensureUnifiedSection(selectedSource);
-        for (const [id, chip] of unifiedChipButtons) {
-            chip.classList.toggle('is-active', id === selectedSource);
-        }
-        for (const [id, created] of unifiedSections) {
-            created.block.hidden = id !== selectedSource;
-        }
+        ensureUnifiedSection(tabId);
     }
 
     function mountPage(tabId: HomeTabId): TabPage {
@@ -568,8 +555,9 @@ export function renderHome(): HTMLElement {
             pagesWrap.appendChild(page);
             return record;
         }
-        // 推荐页占位为空，内容就是统一推荐块（unifiedBlock）；
-        // 专属区（私藏/词图写回/B站收藏）在「我的」子页。
+        // 0.1.165：四个歌源不再各有一页。首页只有统一推荐页
+        // （unifiedBlock），底部 Tab 只选源；源页占位为空，专属区
+        // （私藏/词图写回/B站收藏）搬进「我的」子页，海报榜单下线。
         const page = document.createElement('div');
         page.className = 'tab-page';
         const record: TabPage = { page };
@@ -592,9 +580,15 @@ export function renderHome(): HTMLElement {
         for (const [id, button] of tabButtons) {
             button.classList.toggle('is-active', id === tabId);
         }
-        updateUnified();
-        // 切回推荐页时复查当前源的过期缓存（回调自己查时间戳）。
-        const rechecks = tabRecheckCallbacks.get(tabId === 'home' ? selectedSource : tabId);
+        updateUnified(tabId);
+        // 0.1.113：听歌钥匙里 B站登录／退出后，切回 B站页时刷一次收藏夹区。
+        if (tabId === 'bilibili' && biliSessionDirty && biliFavRefresh) {
+            biliSessionDirty = false;
+            biliFavRefresh();
+        }
+        // 0.1.146：切到某页时复查该页海报／榜单是否已过期，过期才静默
+        // 重拉（回调自己查时间戳），没过期什么都不做。
+        const rechecks = tabRecheckCallbacks.get(tabId);
         if (rechecks) {
             for (const recheck of rechecks) {
                 recheck();
@@ -615,8 +609,10 @@ export function renderHome(): HTMLElement {
     tabIndicator.className = 'tab-indicator';
     tabBar.appendChild(tabIndicator);
     const TAB_DEFS: Array<{ id: HomeTabId; label: string; icon: string }> = [
-        { id: 'home', label: '推荐', icon: navLocalIcon },
-        { id: 'me', label: '我的', icon: navMeIcon }
+        { id: 'local', label: '本地', icon: navLocalIcon },
+        { id: 'netease', label: '网易云', icon: navNeteaseIcon },
+        { id: 'ytm', label: 'YTM', icon: navYtmIcon },
+        { id: 'bilibili', label: 'B站', icon: navBilibiliIcon }
     ];
     for (const def of TAB_DEFS) {
         const button = document.createElement('button');
@@ -642,9 +638,7 @@ export function renderHome(): HTMLElement {
             if (def.id === currentTab) {
                 // 再点当前 Tab：回顶并聚焦搜索框（我的页没有搜索框，只回顶）。
                 window.scrollTo({ top: 0, behavior: 'smooth' });
-                if (def.id === 'home') {
-                    unifiedSections.get(selectedSource)?.search.focus();
-                }
+                unifiedCurrent?.search.focus();
                 return;
             }
             switchTab(def.id);
@@ -654,18 +648,13 @@ export function renderHome(): HTMLElement {
     }
     section.appendChild(tabBar);
 
-    // 初始状态：上次停留的 Tab 与歌源；旧版 zx_home_tab_v1 存的是
-    // 源 id 时迁移成歌源选择，Tab 落到推荐页。
+    // 初始 Tab：上次停留的页，没有则本地页；只挂载这一页，其余首次进入时再挂。
     const storedTab = localStorage.getItem('zx_home_tab_v1');
-    const storedSource = localStorage.getItem('zx_home_source_v1');
-    const isSourceId = (value: string | null): value is SourceTabId =>
-        value === 'local' || value === 'netease' || value === 'ytm' || value === 'bilibili';
-    if (isSourceId(storedSource)) {
-        selectedSource = storedSource;
-    } else if (isSourceId(storedTab)) {
-        selectedSource = storedTab;
-    }
-    switchTab(storedTab === 'me' ? 'me' : 'home');
+    const initialTab: HomeTabId =
+        storedTab === 'netease' || storedTab === 'ytm' || storedTab === 'bilibili' || storedTab === 'me'
+            ? storedTab
+            : 'local';
+    switchTab(initialTab);
 
     return section;
 }
@@ -4718,9 +4707,9 @@ let biliSessionDirty = false;
 // 切页复查登记（0.1.146）：与 biliFavRefresh 同模式（模块级回调＋
 // switchTab 切页时触发）——海报模块与 B站榜单各自按 Tab 注册一个
 // 复查回调，切到该页时若数据已超 6 小时就静默重拉，没过期不动。
-const tabRecheckCallbacks = new Map<string, Array<() => void>>();
+const tabRecheckCallbacks = new Map<HomeTabId, Array<() => void>>();
 
-function registerTabRecheck(tabId: string, callback: () => void): void {
+function registerTabRecheck(tabId: HomeTabId, callback: () => void): void {
     const list = tabRecheckCallbacks.get(tabId) ?? [];
     list.push(callback);
     tabRecheckCallbacks.set(tabId, list);
@@ -5715,7 +5704,7 @@ function renderSourceSection(
     searchWrap.className = 'source-search-wrap';
     const search = document.createElement('input');
     search.type = 'search';
-    search.placeholder = `在${source.label}里搜索歌曲、歌手或专辑`;
+    search.placeholder = '搜索歌曲、歌手或专辑';
     search.className = 'source-search';
     searchWrap.appendChild(search);
     const searchIcon = document.createElement('span');

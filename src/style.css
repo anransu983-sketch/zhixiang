@@ -624,15 +624,14 @@ body {
     margin: 0;
 }
 
-/* 0.1.166 推荐页歌源签：底栏只剩推荐/我的，歌源在这里选 */
-.unified-chips {
+/* 0.1.167 我的入口：底栏只选源，我的挪到列表页右上角 */
+.me-entry {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
     margin-bottom: 10px;
-}
-
-.unified-chip {
-    padding: 6px 14px;
+    padding: 6px 12px;
     border: 1px solid var(--hairline);
     border-radius: 999px;
     background: var(--surface-1);
@@ -642,10 +641,9 @@ body {
     cursor: pointer;
 }
 
-.unified-chip.is-active {
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 600;
+.me-entry-icon {
+    width: 20px;
+    height: 20px;
 }
 
 .tab-bar {
