@@ -4357,3 +4357,13 @@ body.perf-mode * {
 .source-empty-icon {
     margin-top: 12vh;
 }
+
+/* 0.1.179 播放页内容区统一滚动，B站歌单视频模块在列表下方 */
+.unified-body .source-section {
+    overflow-y: auto;
+}
+
+.unified-body .source-section .track-list {
+    flex: none;
+    overflow: visible;
+}

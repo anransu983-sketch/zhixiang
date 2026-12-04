@@ -550,7 +550,7 @@ export function renderHome(): HTMLElement {
         if (unifiedCurrent?.sourceId === tabId) {
             return;
         }
-        const oldList = unifiedBody.querySelector('.track-list');
+        const oldList = unifiedBody.querySelector('.source-section');
         if (oldList && unifiedCurrent) {
             listScrollTops.set(unifiedCurrent.sourceId, oldList.scrollTop);
         }
@@ -565,10 +565,7 @@ export function renderHome(): HTMLElement {
         }, dailyConfigFor(tabId), { wrap: sharedSearchWrap, input: sharedSearch, signal: controller.signal });
         unifiedBody.replaceChildren(created.block);
         unifiedCurrent = { sourceId: tabId, search: created.search, controller };
-        const newList = created.block.querySelector('.track-list');
-        if (newList) {
-            newList.scrollTop = listScrollTops.get(tabId) ?? 0;
-        }
+        created.block.scrollTop = listScrollTops.get(tabId) ?? 0;
     }
 
     function updateUnified(tabId: HomeTabId): void {
@@ -4231,12 +4228,11 @@ function renderMineTileGrid(): HTMLElement {
             '我的歌单',
             (box) => {
                 box.appendChild(renderPlaylistsSection());
-                // 0.1.165：B站发现/歌单/收藏从源页搬来这里。
+                // 0.1.165：B站发现/收藏从源页搬来这里；歌单视频 0.1.179 已搬回播放页。
                 const biliStatus = document.createElement('div');
                 biliStatus.className = 'np-artist';
                 box.appendChild(biliStatus);
                 box.appendChild(renderBilibiliDiscoverySection(biliStatus));
-                box.appendChild(renderBiliPlaylistSection(biliStatus));
                 box.appendChild(renderBiliFavSection());
             },
             refreshDynamicSubs,
@@ -5912,6 +5908,15 @@ function renderSourceSection(
     moreButton.className = 'search-more';
     moreButton.hidden = true;
     block.appendChild(moreButton);
+
+    // 0.1.179：B站歌单视频模块搬回播放页，每日推荐列表下方；
+    // 搜索态隐藏，点开仍按时间戳拆歌。
+    let biliPlaylistSection: HTMLElement | null = null;
+    if (source.id === 'bilibili') {
+        biliPlaylistSection = renderBiliPlaylistSection(status);
+        biliPlaylistSection.hidden = true;
+        block.appendChild(biliPlaylistSection);
+    }
     const updateMoreButton = (): void => {
         if (!canPage || !activeQuery.trim() || loadedTracks.length === 0) {
             moreButton.hidden = true;
@@ -6059,8 +6064,14 @@ function renderSourceSection(
         }
         // 合并列表：无查询时同一列表显示每日推荐，不走搜索。
         if (daily && query.trim() === '') {
+            if (biliPlaylistSection) {
+                biliPlaylistSection.hidden = false;
+            }
             await showDaily(token);
             return;
+        }
+        if (biliPlaylistSection) {
+            biliPlaylistSection.hidden = true;
         }
         dailyBar.hidden = true;
         trackList.classList.remove('daily-collapsed');
